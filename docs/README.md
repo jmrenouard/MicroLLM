@@ -2,9 +2,11 @@
   <img src="assets/header-banner.svg" alt="MicroLLM — Local System-One Probabilistic Decision Engine" width="100%"/>
 </div>
 
-# MicroLLM — Complete Technical Documentation (System One Engine, AnyJev L₀ & OpenJev-RLCD²)
+# MicroLLM — Fast Yes/No, Choice & Safety Decisions for AI Agents on CPU (Technical Documentation)
 
-> **Calibrated, sub-5ms CPU System-1 decision engine (`noul`, `choice`, `score`, `multi`) with guaranteed `jevcompat 0.1` (32/32 MUST) compliance, `0.000000` option-order drift, and Split Conformal abstention.**
+> **Despite the name, MicroLLM is not a generative LLM — it is a fast, calibrated CPU decision engine (`noul`, `choice`, `score`, `multi`) with `0.000000` option-order drift, Split Conformal abstention, and `jevcompat 0.1` (32/32 MUST) compliance.**
+>
+> **Names across registries**: `MicroLLM` on GitHub (`jmrenouard/MicroLLM`) · `micro-jev` on PyPI (`pip install micro-jev`) · `microllm` on Docker Hub (`jmrenouard/microllm`).
 
 ---
 
@@ -60,14 +62,15 @@
 
 ## 1. Overview & System One Philosophy
 
-Inspired by TypeSafe AI's **Jev**, **MicroLLM** is a local probabilistic decision engine engineered for ultra-low latency (**p50 = 0.14 ms, p95 = 1.05 ms (< 3 ms) on CPU**) while satisfying **100% of the 32 `MUST` requirements** of the `jevcompat 0.1` specification (`POST /v1/systemone`).
+Inspired by TypeSafe AI's **Jev**, **MicroLLM** (not a generative LLM; `MicroLLM` on GitHub, `micro-jev` on PyPI, `microllm` on Docker Hub) is a local CPU decision engine for sub-millisecond routing and tool safety while satisfying **100% of the 32 `MUST` requirements** of `jevcompat 0.1` (`POST /v1/systemone`).
 
 | Metric | Value | Details |
 | :--- | :--- | :--- |
+| **Agent Tool Guard (`microllm-guard`)** | **0.367 ms p50 · 84.1% Cost Cut** | Resolves 220 agent tool calls on CPU (`100.0%` F1, `0.0%` FPR) and cuts LLM-judge cost by `84.1%` ([Guard Benchmark](GUARD_VS_LLM_JUDGE_BENCHMARK.md)) |
+| **External Public Datasets (Unsampled)** | **87.54% Sel. Acc · 0.293 ms p50** | Verified across `114,018` official split rows from 16 public benchmarks ([External Benchmarks](EXTERNAL_DATASETS_BENCHMARKS.md)) |
+| **Order Bias (Gear 2 L₀)** | **0.000000** | Exact mathematical invariance via circular rotation (vs `22%–50%` flip rate in LLMs) |
 | **Protocol Compliance** | **32 / 32 MUST** | Official `jevcompat 0.1` contract verified by automated tests |
-| **CPU Latency (p50 / p95)** | **0.14 ms / 1.05 ms** | Single-pass non-autoregressive evaluation on CPU (`< 3 ms`) |
-| **Order Bias (Gear 2 L₀)** | **0.000000** | Exact mathematical invariance via circular rotation |
-| **540-Item Benchmark Accuracy** | **98.1% (100% Pair)** | Verified across `JevBench-Core`, `DecisionPivot`, `Guardrail` & `RLCD²` |
+| **Internal 540-Item Corpus** | **98.1% Acc · 0.14 ms p50** | In-house verification across `JevBench-Core`, `DecisionPivot`, `Guardrail` & `RLCD²` |
 
 > [!IMPORTANT]
 > **Why decouple "System One" from "System Two"?**

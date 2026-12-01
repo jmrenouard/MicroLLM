@@ -1,6 +1,6 @@
 ---
 title: MicroLLM Documentation
-description: Calibrated sub-5ms CPU System-1 probabilistic decision engine (jevcompat 0.1, AnyJev L0, StartLux Cascade, OpenJev-RLCD2)
+description: "Fast, calibrated yes/no, choice, and safety decisions for AI agents on CPU — without calling an LLM."
 hide:
   - navigation
   - toc
@@ -10,34 +10,34 @@ hide:
   <img src="assets/header-banner.svg" alt="MicroLLM — Local System-One Probabilistic Decision Engine" />
 </div>
 
-# MicroLLM — Calibrated Sub-5ms CPU System-1 Decision Engine
+# MicroLLM — Fast Yes/No, Choice & Safety Decisions for AI Agents on CPU
 
-MicroLLM (`micro-jev`) is a local probabilistic decision engine that replaces slow generative System-2 prompts with deterministic, calibrated CPU inference across `noul`, `choice`, `score`, and `multi` primitives.
+Despite the name, **MicroLLM** (`pip install micro-jev`) is **not an LLM** — it is a fast CPU decision engine for yes/no (`noul`), single-choice (`choice`), rating scale (`score`), multi-tag (`multi`), and tool-safety checks that abstains on ambiguous cases so only hard calls go to a big model.
 
 <div class="microllm-metrics">
   <div class="microllm-metric">
-    <span class="microllm-metric-value">32/32 MUST</span>
-    <span class="microllm-metric-label">JevCompat 0.1 Wire Contract</span>
+    <span class="microllm-metric-value">0.37 ms p50</span>
+    <span class="microllm-metric-label">Agent Guard CPU Latency · 0% GPU</span>
   </div>
   <div class="microllm-metric">
-    <span class="microllm-metric-value">&lt; 1 ms CPU</span>
-    <span class="microllm-metric-label">0.013 ms–0.367 ms p50 · 0% GPU</span>
+    <span class="microllm-metric-value">84.1% Saved</span>
+    <span class="microllm-metric-label">LLM-Judge Cost Cut (220 Agent Tool Calls)</span>
+  </div>
+  <div class="microllm-metric">
+    <span class="microllm-metric-value">87.5% Sel. Acc</span>
+    <span class="microllm-metric-label">114,018 Unsampled Public Rows (16 Datasets)</span>
   </div>
   <div class="microllm-metric">
     <span class="microllm-metric-value">0.000000</span>
-    <span class="microllm-metric-label">AnyJev L₀ Option-Order Drift</span>
-  </div>
-  <div class="microllm-metric">
-    <span class="microllm-metric-value">99.75% Acc</span>
-    <span class="microllm-metric-label">11,000 Structured Cases · Conformal x_abstain</span>
+    <span class="microllm-metric-label">Option-Order Flip Rate (vs 22–50% LLMs)</span>
   </div>
 </div>
 
 <div class="microllm-actions" markdown>
-[Start Tutorials](01-tutorials/index.md){ .md-button .md-button--primary }
+[Live Hugging Face Space](https://huggingface.co/spaces/jmrenouard/microllm-decision-studio){ .md-button .md-button--primary }
+[Start Tutorials](01-tutorials/index.md){ .md-button }
 [Interactive HTML Simulator](index.html){ .md-button }
 [LightPath 12-Slide Deck](slides.html){ .md-button }
-[Live Hugging Face Space](https://huggingface.co/spaces/jmrenouard/microllm-decision-studio){ .md-button }
 </div>
 
 ---

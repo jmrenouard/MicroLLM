@@ -1,5 +1,5 @@
 site_name: MicroLLM Documentation
-site_description: Calibrated sub-5ms CPU System-1 probabilistic decision engine (jevcompat 0.1, AnyJev L0, StartLux Cascade, OpenJev-RLCD2)
+site_description: "Fast, calibrated yes/no, choice, and safety decisions for AI agents on CPU — without calling an LLM."
 site_url: https://microllm.lightpath.fr/
 repo_name: jmrenouard/MicroLLM
 repo_url: https://github.com/jmrenouard/MicroLLM
