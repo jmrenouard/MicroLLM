@@ -116,6 +116,9 @@ nav:
       - Sakila Film Classification & Tagging: 01-tutorials/04-sakila-film-classification-and-tagging.md
       - Sirene French Business Enrichment Lab: 01-tutorials/05-sirene-french-business-enrichment-lab.md
       - Guard SQL Agents on Employees DB: 01-tutorials/06-guard-sql-agents-on-employees-db.md
+      - Hybrid Agent Tool Guard & Escalation: 01-tutorials/07-hybrid-agent-tool-guard-and-llm-escalation.md
+      - Public Dataset Routing & Abstention: 01-tutorials/08-public-dataset-intent-routing-and-oos-abstention.md
+      - Quadrilingual Triage & RAG Guardrail: 01-tutorials/09-quadrilingual-support-triage-and-rag-guardrail.md
       - Engineering & Scientific Syllabus: SYLLABUS.md
   - How-To Guides:
       - 02-how-to-guides/index.md
@@ -127,11 +130,14 @@ nav:
           - Run Reproducible Benchmarks: 02-how-to-guides/operations/run-reproducible-benchmarks.md
           - Batch Classify Database Tables: 02-how-to-guides/operations/batch-classify-database-tables.md
           - Enrich Sirene PostgreSQL Records: 02-how-to-guides/operations/enrich-sirene-postgresql-records.md
+          - Route Agent Tools with LangGraph Guard: 02-how-to-guides/operations/route-agent-tools-with-langgraph-guard.md
+          - Calibrate Conformal Abstention on Labeled Data: 02-how-to-guides/operations/calibrate-conformal-abstention-on-labeled-data.md
       - Incident Response:
           - Remediate Abstention or Latency Spike: 02-how-to-guides/incident-response/remediate-abstention-or-latency-spike.md
       - Security:
           - Rotate API Key and Policy Boundaries: 02-how-to-guides/security/rotate-api-key-and-policy-boundaries.md
           - Enforce SQL Agent Guardrails on test_db: 02-how-to-guides/security/enforce-sql-agent-guardrails-on-test-db.md
+          - Screen Prompts and RAG with Guardrail API: 02-how-to-guides/security/screen-prompts-and-rag-with-guardrail-api.md
       - Product Documentation: PRODUCT_DOCUMENTATION.md
       - MicroLLM Guard Middleware: MICROLLM_GUARD_MIDDLEWARE.md
   - Reference:
