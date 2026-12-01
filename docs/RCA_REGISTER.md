@@ -3083,3 +3083,14 @@ $$
   - Live verification during `Issue #295` confirmed that every `MicroJevClient`, `POST /v1/batch`, `POST /v1/systemone`, and `microllm-guard` snippet in the six new `test_db` tutorials and how-to guides executes cleanly against `microllm`, while [`tests/test_diataxis_documentation.py`](../tests/test_diataxis_documentation.py) currently tests representative payloads rather than parsing and executing tagged fenced code blocks directly from the Markdown files.
 - **Target Architecture**:
   - Add a tagged snippet harness (e.g., `<!-- verify-snippet: testclient -->`) inside [`tests/test_diataxis_documentation.py`](../tests/test_diataxis_documentation.py) that extracts tagged Python and CLI blocks from `docs/01-tutorials/` and `docs/02-how-to-guides/`, rewrites `127.0.0.1:8000` calls to an in-process `TestClient(create_app())` shim, and asserts expected exit codes and JSON fields on every PR.
+
+---
+
+#### IDEA-061 — Long-Term Brand & Package-Name Consolidation for `v1.0`
+- **Pillar**: 6. Documentation Engineering & Governance Automation / 4. System Engineering & Serving
+- **Status**: Proposed (`ACT-137` / `#299`)
+- **Origin / Need**:
+  - First-time visitors currently encounter three different names across distribution channels (`jmrenouard/MicroLLM` on GitHub, `pip install micro-jev` on PyPI, and `jmrenouard/microllm` on Docker Hub) plus the word `"LLM"` in `"MicroLLM"`, which can mislead newcomers into expecting a generative language model rather than a sub-millisecond CPU decision and tool-safety engine.
+  - Issue `#299` resolves immediate onboarding friction via plain-English positioning and a Naming & Install Cheat Sheet, while leaving underlying package names unchanged to preserve backward compatibility in `0.4.x`.
+- **Target Architecture**:
+  - For `v1.0`, evaluate publishing a `microllm` PyPI alias/meta-package forwarding cleanly to `micro-jev` (or adopting a unified non-`"LLM"` brand name across GitHub, PyPI, Docker Hub, and Hugging Face) with deprecation warnings and zero breaking changes for existing `pip install micro-jev` and `import microllm` users.

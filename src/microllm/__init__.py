@@ -1,4 +1,4 @@
-"""MicroLLM: Local Hybrid System-One Decision Engine (JevCompat 32/32 MUST, AnyJev L0, StartLux Cascade, OpenJev-RLCD)."""
+"""MicroLLM: Fast, calibrated yes/no, choice, and safety decisions for AI agents on CPU — without calling an LLM."""
 
 from microllm.backends.base import (
     VerdictMQMultiQuestionCache,
