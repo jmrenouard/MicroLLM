@@ -51,7 +51,7 @@ docs = [
     "pymdown-extensions>=10.12",
 ]
 dev = [
-    "pytest>=9.1.1",
+    "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "gradio>=5.0.0",
     "psutil>=5.9.0",
