@@ -48,7 +48,7 @@ gradio = ["gradio>=5.0.0"]
 docs = [
     "mkdocs>=1.6.1",
     "mkdocs-material>=9.5.49",
-    "pymdown-extensions>=10.12",
+    "pymdown-extensions>=12.3",
 ]
 dev = [
     "pytest>=9.1.1",
