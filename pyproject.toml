@@ -47,7 +47,7 @@ torch = ["torch>=2.14.1", "transformers>=5.20.1"]
 gradio = ["gradio>=5.0.0"]
 docs = [
     "mkdocs>=1.6.1",
-    "mkdocs-material>=9.5.49",
+    "mkdocs-material>=9.7.7",
     "pymdown-extensions>=10.12",
 ]
 dev = [
