@@ -193,6 +193,7 @@ class ProfilePullRequest(BaseModel):
     profile: str
     download_weights: bool = False
     from_hub: bool = False
+    allow_synthetic_weights: bool = False
 
     @field_validator("profile")
     @classmethod

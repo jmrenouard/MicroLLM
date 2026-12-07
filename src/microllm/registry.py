@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import time
 from pathlib import Path
@@ -18,6 +19,8 @@ import httpx
 import numpy as np
 
 from microllm.backends.base import resolve_nli_entailment_idx
+
+logger = logging.getLogger(__name__)
 
 
 OFFICIAL_MICROLLM_HF_MODEL_TAGS: list[str] = [
@@ -292,7 +295,14 @@ def list_profiles(cache_dir: Path | str | None = None) -> list[dict[str, Any]]:
     for name, spec in MODEL_PROFILES.items():
         prof_dir = root / name
         manifest_path = prof_dir / "profile_manifest.json"
-        installed = manifest_path.is_file()
+        installed = False
+        if manifest_path.is_file():
+            try:
+                manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+                installed = bool(manifest_data.get("installed", False))
+            except (json.JSONDecodeError, OSError, ValueError, TypeError) as exc:
+                logger.debug("Failed to read manifest for profile '%s': %s", name, exc)
+                installed = False
         items.append(
             {
                 **spec,
@@ -309,8 +319,13 @@ def pull_profile(
     download_weights: bool = False,
     from_hub: bool = False,
     revision: str = "main",
+    allow_synthetic_weights: bool = False,
 ) -> dict[str, Any]:
-    """Download, quantize (INT8), and cache a named hardware profile into `~/.cache/microllm/<profile>`."""
+    """Download, quantize (INT8), and cache a named hardware profile into `~/.cache/microllm/<profile>`.
+
+    Strict default (`allow_synthetic_weights=False`) never writes synthetic Gaussian `.npz`
+    projections or marks `"installed": True` when no real ONNX model is downloaded.
+    """
     raw_name = profile_name.strip().lower()
     if raw_name.startswith("jmrenouard/"):
         raw_name = raw_name.split("/", 1)[1]
@@ -325,31 +340,9 @@ def pull_profile(
     prof_dir = root / clean_name
     prof_dir.mkdir(parents=True, exist_ok=True)
 
-    # Generate calibrated INT8 quantized projection & temperature bundle
-    seed_map = {
-        "fast-cpu-int8": 101,
-        "multilingual": 202,
-        "multilingual-mdeberta-int8": 202,
-        "multilingual-minilm-int8": 203,
-        "guardrail": 303,
-        "rlcd2-decision-head": 404,
-        "deberta-large-int8": 505,
-        "bert-large-int8": 506,
-    }
-    rng = np.random.default_rng(seed_map.get(clean_name, 42))
-    proj_fp32 = rng.normal(0.0, 0.35, size=(256, 64))
-    q_bundle = quantize_matrix_int8(proj_fp32)
-
-    npz_path = prof_dir / "model_quantized_int8.npz"
-    np.savez_compressed(
-        npz_path,
-        weights_int8=q_bundle["weights_int8"],
-        scale=np.array([q_bundle["scale"]], dtype=np.float64),
-        per_k_temperatures=np.array([0.75, 0.80, 0.85, 0.88, 0.95], dtype=np.float64),
-    )
-
     hf_config_fetched = False
     onnx_model_fetched = False
+    downloaded_onnx_path: Path | None = None
     if download_weights or from_hub:
         config_url = f"https://huggingface.co/{spec['hf_repo']}/resolve/{revision}/config.json"
         try:
@@ -358,7 +351,8 @@ def pull_profile(
                 if resp.status_code == 200:
                     (prof_dir / "hf_config.json").write_bytes(resp.content)
                     hf_config_fetched = True
-        except Exception:
+        except (httpx.HTTPError, OSError, ValueError) as exc:
+            logger.debug("Failed to fetch config.json for %s: %s", clean_name, exc)
             hf_config_fetched = False
 
     if from_hub:
@@ -371,24 +365,91 @@ def pull_profile(
                 revision=revision,
                 local_dir=str(prof_dir),
             )
-            onnx_model_fetched = Path(downloaded_onnx).is_file()
-        except Exception:
+            candidate = Path(downloaded_onnx)
+            if candidate.is_file():
+                onnx_model_fetched = True
+                downloaded_onnx_path = candidate
+        except Exception as exc:
+            logger.warning("Hugging Face Hub download failed for %s: %s", clean_name, exc)
             onnx_model_fetched = False
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-    sha256_digest = hashlib.sha256(npz_path.read_bytes()).hexdigest()
-    manifest = {
-        **spec,
-        "installed": True,
-        "local_dir": str(prof_dir),
-        "quantized_bundle": str(npz_path),
-        "sha256_checksum": sha256_digest,
-        "int8_scale": round(q_bundle["scale"], 6),
-        "compression_ratio": q_bundle["compression_ratio"],
-        "hf_config_fetched": hf_config_fetched,
-        "onnx_model_fetched": onnx_model_fetched,
-        "pull_latency_ms": elapsed_ms,
-    }
+    manifest: dict[str, Any]
+
+    if onnx_model_fetched and downloaded_onnx_path is not None:
+        onnx_sha = hashlib.sha256(downloaded_onnx_path.read_bytes()).hexdigest()
+        manifest = {
+            **spec,
+            "installed": True,
+            "is_synthetic_weights": False,
+            "weights_kind": "onnx_int8",
+            "local_dir": str(prof_dir),
+            "quantized_bundle": None,
+            "onnx_model_path": str(downloaded_onnx_path),
+            "sha256_checksum": onnx_sha,
+            "hf_config_fetched": hf_config_fetched,
+            "onnx_model_fetched": True,
+            "status": "installed_onnx",
+            "pull_latency_ms": elapsed_ms,
+        }
+    elif not allow_synthetic_weights:
+        status = (
+            "hub_download_failed"
+            if from_hub
+            else ("config_only_no_weights" if download_weights else "weights_not_downloaded")
+        )
+        manifest = {
+            **spec,
+            "installed": False,
+            "is_synthetic_weights": False,
+            "weights_kind": "none",
+            "local_dir": str(prof_dir),
+            "quantized_bundle": None,
+            "hf_config_fetched": hf_config_fetched,
+            "onnx_model_fetched": False,
+            "status": status,
+            "pull_latency_ms": elapsed_ms,
+        }
+    else:
+        # shortcut: deterministic synthetic Gaussian INT8 projection matrix when Hub ONNX is unavailable and allow_synthetic_weights=True | ceiling: random projection lacks trained NLI transformer attention | upgrade: pull real ONNX weights via pull_profile(..., from_hub=True)
+        seed_map = {
+            "fast-cpu-int8": 101,
+            "multilingual": 202,
+            "multilingual-mdeberta-int8": 202,
+            "multilingual-minilm-int8": 203,
+            "guardrail": 303,
+            "rlcd2-decision-head": 404,
+            "deberta-large-int8": 505,
+            "bert-large-int8": 506,
+        }
+        rng = np.random.default_rng(seed_map.get(clean_name, 42))
+        proj_fp32 = rng.normal(0.0, 0.35, size=(256, 64))
+        q_bundle = quantize_matrix_int8(proj_fp32)
+
+        npz_path = prof_dir / "model_quantized_int8.npz"
+        np.savez_compressed(
+            npz_path,
+            weights_int8=q_bundle["weights_int8"],
+            scale=np.array([q_bundle["scale"]], dtype=np.float64),
+            per_k_temperatures=np.array([0.75, 0.80, 0.85, 0.88, 0.95], dtype=np.float64),
+        )
+        sha256_digest = hashlib.sha256(npz_path.read_bytes()).hexdigest()
+        manifest = {
+            **spec,
+            "installed": True,
+            "is_synthetic_weights": True,
+            "weights_kind": "synthetic_gaussian_int8",
+            "local_dir": str(prof_dir),
+            "quantized_bundle": str(npz_path),
+            "sha256_checksum": sha256_digest,
+            "int8_scale": round(q_bundle["scale"], 6),
+            "compression_ratio": q_bundle["compression_ratio"],
+            "hf_config_fetched": hf_config_fetched,
+            "onnx_model_fetched": False,
+            "status": "installed_synthetic_offline",
+            "pull_latency_ms": elapsed_ms,
+        }
+
     (prof_dir / "profile_manifest.json").write_text(
         json.dumps(manifest, indent=2), encoding="utf-8"
     )
@@ -400,12 +461,13 @@ def load_profile_scorer(
     cache_dir: Path | str | None = None,
     margin_threshold: float = 0.65,
     revision: str = "main",
+    allow_synthetic_weights: bool = True,
 ) -> Any:
     """Load an installed profile into a Hybrid Fast-Path INT8 Scorer (`APP-001` / `APP-003`).
 
-    Automatically pulls the profile if not yet installed locally, loads its INT8 quantized
-    projection matrix from `model_quantized_int8.npz` (and ONNX model if present), and returns
-    a callable `logit_scorer(state, query, hypothesis) -> float` compatible with `FastEncoderBackend`.
+    Prefers real ONNX INT8 models when present on disk; falls back to `model_quantized_int8.npz`
+    (auto-generating synthetic weights only when `allow_synthetic_weights=True`), and attaches
+    `is_synthetic_weights` and `is_neural_cross_encoder` metadata attributes on the returned scorer.
     """
     from microllm.backends.base import (
         create_hybrid_fast_path_scorer,
@@ -420,21 +482,39 @@ def load_profile_scorer(
     clean_name = PROFILE_ALIASES.get(raw_name, raw_name)
     root = get_cache_dir(cache_dir)
     prof_dir = root / clean_name
-    npz_path = prof_dir / "model_quantized_int8.npz"
-    if not npz_path.is_file():
-        pull_profile(clean_name, cache_dir=root, download_weights=False, revision=revision)
-
-    with np.load(npz_path) as data:
-        weights_int8 = np.asarray(data["weights_int8"], dtype=np.int8)
-        scale = float(np.asarray(data["scale"], dtype=np.float64).reshape(-1)[0])
-    proj_fp64 = dequantize_matrix_int8(weights_int8, scale)
-
     spec = MODEL_PROFILES.get(clean_name, {})
     onnx_candidate = prof_dir / str(spec.get("onnx_subpath", "onnx/model_quantized.onnx"))
+    npz_path = prof_dir / "model_quantized_int8.npz"
+
+    if not onnx_candidate.is_file() and not npz_path.is_file():
+        if allow_synthetic_weights:
+            # shortcut: auto-generate synthetic offline INT8 projection weights on demand when allow_synthetic_weights=True | ceiling: random Gaussian projection is not a trained NLI model | upgrade: pass allow_synthetic_weights=False and pull real ONNX model via pull_profile(..., from_hub=True)
+            logger.warning(
+                "Profile '%s' weights not found in %s; generating synthetic offline INT8 projection fallback.",
+                clean_name,
+                prof_dir,
+            )
+            pull_profile(
+                clean_name,
+                cache_dir=root,
+                download_weights=False,
+                from_hub=False,
+                revision=revision,
+                allow_synthetic_weights=True,
+            )
+        else:
+            raise FileNotFoundError(
+                f"Profile '{clean_name}' weights not found in {prof_dir}. "
+                "Pull from Hub or pass allow_synthetic_weights=True."
+            )
+
     onnx_scorer_fn = None
     if onnx_candidate.is_file():
         try:
-            tok_name = str(spec.get("tokenizer_name") or spec.get("hf_repo", "MoritzLaurer/DeBERTa-v3-small-mnli-fever-anli"))
+            tok_name = str(
+                spec.get("tokenizer_name")
+                or spec.get("hf_repo", "MoritzLaurer/DeBERTa-v3-small-mnli-fever-anli")
+            )
             entail_opt = spec.get("entailment_idx")
             try:
                 if entail_opt is not None:
@@ -456,12 +536,46 @@ def load_profile_scorer(
                     tokenizer_name=tok_name,
                     revision=revision,
                 )
-        except Exception:
+        except Exception as exc:
+            logger.warning("Failed to load ONNX scorer at %s: %s", onnx_candidate, exc)
             onnx_scorer_fn = None
+
+    proj_fp64: np.ndarray | None = None
+    if npz_path.is_file():
+        with np.load(npz_path) as data:
+            weights_int8 = np.asarray(data["weights_int8"], dtype=np.int8)
+            scale = float(np.asarray(data["scale"], dtype=np.float64).reshape(-1)[0])
+        proj_fp64 = dequantize_matrix_int8(weights_int8, scale)
+
+    if onnx_scorer_fn is None and proj_fp64 is None:
+        if allow_synthetic_weights:
+            # shortcut: generate synthetic INT8 fallback when ONNX load failed and no .npz exists | ceiling: random Gaussian projection is not a trained NLI model | upgrade: install onnxruntime/transformers or pass allow_synthetic_weights=False
+            logger.warning(
+                "ONNX scorer unavailable for '%s'; generating synthetic offline INT8 projection fallback.",
+                clean_name,
+            )
+            pull_profile(
+                clean_name,
+                cache_dir=root,
+                download_weights=False,
+                from_hub=False,
+                revision=revision,
+                allow_synthetic_weights=True,
+            )
+            with np.load(npz_path) as data:
+                weights_int8 = np.asarray(data["weights_int8"], dtype=np.int8)
+                scale = float(np.asarray(data["scale"], dtype=np.float64).reshape(-1)[0])
+            proj_fp64 = dequantize_matrix_int8(weights_int8, scale)
+        else:
+            raise FileNotFoundError(
+                f"Profile '{clean_name}' ONNX scorer could not be loaded and no fallback bundle exists in {prof_dir}."
+            )
 
     def _int8_cross_ref_scorer(state: str, query: str, hypothesis: str) -> float:
         if onnx_scorer_fn is not None:
             return float(onnx_scorer_fn(state, query, hypothesis))
+        if proj_fp64 is None:
+            raise RuntimeError(f"Profile '{clean_name}' has no loaded weights.")
         v_s = embed_text_deterministic(f"{state} {query}".strip()) @ proj_fp64
         v_h = embed_text_deterministic(hypothesis) @ proj_fp64
         norm_s = float(np.linalg.norm(v_s))
@@ -470,10 +584,13 @@ def load_profile_scorer(
         base_l = semantic_match_logit(state, query, hypothesis)
         return float(0.85 * base_l + 0.15 * proj_cos)
 
-    return create_hybrid_fast_path_scorer(
+    scorer = create_hybrid_fast_path_scorer(
         secondary_scorer=_int8_cross_ref_scorer,
         margin_threshold=margin_threshold,
     )
+    setattr(scorer, "is_synthetic_weights", onnx_scorer_fn is None)
+    setattr(scorer, "is_neural_cross_encoder", onnx_scorer_fn is not None)
+    return scorer
 
 
 def verify_profile(
@@ -489,19 +606,50 @@ def verify_profile(
     manifest_path = prof_dir / "profile_manifest.json"
     if not manifest_path.is_file():
         return {"profile": clean_name, "verified": False, "reason": "Profile not installed."}
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    bundle_path = Path(manifest.get("quantized_bundle", ""))
-    if not bundle_path.is_file():
-        return {"profile": clean_name, "verified": False, "reason": "Quantized bundle missing."}
-    actual_sha = hashlib.sha256(bundle_path.read_bytes()).hexdigest()
-    expected_sha = manifest.get("sha256_checksum", "")
-    sha_match = bool(expected_sha) and (actual_sha == expected_sha)
-    return {
-        "profile": clean_name,
-        "verified": sha_match,
-        "sha256_match": sha_match,
-        "sha256_checksum": actual_sha,
-    }
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError, ValueError) as exc:
+        return {"profile": clean_name, "verified": False, "reason": f"Invalid profile manifest: {exc}"}
+
+    if not manifest.get("installed", False):
+        return {"profile": clean_name, "verified": False, "reason": "Profile not installed."}
+
+    spec = MODEL_PROFILES.get(clean_name, {})
+    raw_bundle = manifest.get("quantized_bundle")
+    if raw_bundle:
+        bundle_path = Path(str(raw_bundle))
+        if not bundle_path.is_file():
+            return {"profile": clean_name, "verified": False, "reason": "Quantized bundle missing."}
+        actual_sha = hashlib.sha256(bundle_path.read_bytes()).hexdigest()
+        expected_sha = manifest.get("sha256_checksum", "")
+        sha_match = bool(expected_sha) and (actual_sha == expected_sha)
+        return {
+            "profile": clean_name,
+            "verified": sha_match,
+            "sha256_match": sha_match,
+            "sha256_checksum": actual_sha,
+        }
+
+    if manifest.get("weights_kind") == "onnx_int8":
+        raw_onnx = manifest.get("onnx_model_path")
+        onnx_path = (
+            Path(str(raw_onnx))
+            if raw_onnx
+            else (prof_dir / str(spec.get("onnx_subpath", "onnx/model_quantized.onnx")))
+        )
+        if not onnx_path.is_file():
+            return {"profile": clean_name, "verified": False, "reason": "ONNX model artifact missing."}
+        actual_sha = hashlib.sha256(onnx_path.read_bytes()).hexdigest()
+        expected_sha = manifest.get("sha256_checksum", "")
+        sha_match = bool(expected_sha) and (actual_sha == expected_sha)
+        return {
+            "profile": clean_name,
+            "verified": sha_match,
+            "sha256_match": sha_match,
+            "sha256_checksum": actual_sha,
+        }
+
+    return {"profile": clean_name, "verified": False, "reason": "No installed weights artifact."}
 
 
 _HF_MODEL_EXTRA_METADATA: dict[str, dict[str, Any]] = {

@@ -151,7 +151,16 @@ def test_priority1_rca028_rca029_rca030_fixes() -> None:
 
 def test_priority2_hybrid_fast_path_scorer_and_verdict_mq_cache(tmp_path: Path) -> None:
     """Verify Priority 2: Hybrid Fast-Path INT8 Scorer (APP-001/APP-003) and Verdict-MQ Cache (IDEA-022)."""
-    manifest = pull_profile("fast-cpu-int8", cache_dir=tmp_path, download_weights=False, from_hub=False)
+    strict_manifest = pull_profile("fast-cpu-int8", cache_dir=tmp_path / "strict", download_weights=False, from_hub=False)
+    assert strict_manifest["installed"] is False
+
+    manifest = pull_profile(
+        "fast-cpu-int8",
+        cache_dir=tmp_path,
+        download_weights=False,
+        from_hub=False,
+        allow_synthetic_weights=True,
+    )
     assert manifest["installed"] is True
 
     scorer = load_profile_scorer("fast-cpu-int8", cache_dir=tmp_path, margin_threshold=0.65)
@@ -371,7 +380,13 @@ def test_review_fixes_onnx_loader_and_verdict_mq_multi_question_and_metrics(
     import microllm.backends.base as base_mod
 
     # 1. Verify load_profile_scorer actually invokes create_onnx_nli_scorer with tokenizer_name (not tokenizer_name_or_path)
-    pull_profile("fast-cpu-int8", cache_dir=tmp_path, download_weights=False, from_hub=False)
+    pull_profile(
+        "fast-cpu-int8",
+        cache_dir=tmp_path,
+        download_weights=False,
+        from_hub=False,
+        allow_synthetic_weights=True,
+    )
     onnx_dir = tmp_path / "fast-cpu-int8" / "onnx"
     onnx_dir.mkdir(parents=True, exist_ok=True)
     dummy_onnx = onnx_dir / "model_quantized.onnx"

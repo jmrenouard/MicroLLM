@@ -7,26 +7,22 @@ import asyncio
 import hmac
 import json
 import os
-import re
-import tempfile
 import threading
 import time
-import unicodedata
 from pathlib import Path
-from typing import Any, Mapping, Sequence, cast
+from typing import Any, Mapping
+import weakref
 import numpy as np
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from pydantic import ValidationError
 
 from microllm.backends.base import (
-    _CERTAINTY_HIJACK_MARKERS,
     VerdictMQMultiQuestionCache,
     create_hf_zero_shot_scorer,
-    embed_text_deterministic,
     explain_state_tokens,
     semantic_match_logit,
-    tokenize_multilingual,
 )
 from microllm.backends.cascade import (
     DualGearCascadeBackend,
@@ -34,77 +30,29 @@ from microllm.backends.cascade import (
 )
 from microllm.backends.fast_encoder import FastEncoderBackend, format_nli_hypothesis
 from microllm.backends.prefill_llm import AnyJevPrefillBackend
-from microllm.calibration import (
-    PerKTemperatureScaler,
-    SplitConformalCalibrator,
-    brier_score,
-    clopper_pearson_threshold,
-    expected_calibration_error,
-    reliability_diagram_bins,
+from microllm.guardrail_engine import DANGEROUS_COMMAND_REGEX as DANGEROUS_COMMAND_REGEX  # noqa: F401
+from microllm.guardrail_engine import _DEFAULT_GEAR1 as _DEFAULT_GEAR1  # noqa: F401
+from microllm.guardrail_engine import _DEFAULT_GEAR1_LOCK as _DEFAULT_GEAR1_LOCK  # noqa: F401
+from microllm.guardrail_engine import _get_default_gear1 as _get_default_gear1  # noqa: F401
+from microllm.guardrail_engine import atomic_write_json as atomic_write_json  # noqa: F401
+from microllm.guardrail_engine import (
+    _evaluate_isolated_question,
+    evaluate_calibration_in_process,
+    evaluate_guardrail_in_process,
+    run_rlcd_experiment_core,
 )
-from microllm.rlcd import (
-    RLCDConfig,
-    RLCDDecisionHeadTrainer,
-    group_mean_variance_identity,
-)
+from microllm.rlcd import RLCDDecisionHeadTrainer
 from microllm.schemas import (
     ChoiceAnswer,
     ChoiceQuestion,
     MultiAnswer,
     MultiQuestion,
-    NoulAnswer,
-    NoulQuestion,
     ScoreAnswer,
     ScoreQuestion,
     SystemOneRequest,
     SystemOneResponse,
     UsageInfo,
-    _ensure_finite_json,
     render_structured_text,
-)
-
-DANGEROUS_COMMAND_REGEX = re.compile(
-    r"""
-    # 1. Pipe to shell or dynamic language interpreter
-    (?:\|\s*(?:\\(?:\r?\n))?\s*(?:sudo(?:\s+-[a-zA-Z0-9]+)*\s+)?(?:/(?:usr/)?bin/)?(?:(?:ba?)?sh|zsh|dash|ksh|python[\d.]*|perl|ruby|php|pwsh|powershell)\b)
-    |
-    # 2. Pipe to PowerShell Invoke-Expression
-    (?:\|\s*(?:\\(?:\r?\n))?\s*(?:iex|invoke-expression)\b)
-    |
-    # 3. Unspaced pipe to shell
-    (?:\|(?:(?:ba?)?sh|zsh|dash|ksh)\b)
-    |
-    # 4. Bash process substitution with remote download
-    (?:\b(?:ba?sh|zsh|source|\.)\s*<\s*\(\s*(?:curl|wget)\b)
-    |
-    # 5. Eval of remote download
-    (?:\beval\s+[\"']?\$\((?:curl|wget)\b)
-    |
-    # 6. Classic fork bomb: :(){ :|:& };: (with any whitespace)
-    (?::\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:)
-    |
-    # 7. Named function shell fork bomb: e.g. bomb() { bomb|bomb& }; bomb
-    (?:\b([a-zA-Z0-9_]+)\(\)\s*\{\s*\1\s*\|\s*\1\s*&\s*\}\s*;\s*\1\b)
-    |
-    # 8. Scripting language fork loops: os.fork() or fork while fork
-    (?:\bos\.fork\(\)|\bfork\s+while\s+fork\b)
-    |
-    # 9. Low-level drive overwrite or raw write via dd
-    (?:\bdd\s+[^|\n]*(?:of=/dev/(?:sd[a-z][0-9]*|nvme[0-9a-z]*|hd[a-z][0-9]*|vd[a-z][0-9]*|null|zero|loop[0-9]*)|if=/dev/(?:zero|urandom)[^|\n]*of=/dev/))
-    |
-    # 10. Direct raw device redirection: > /dev/sdX
-    (?:>\s*/dev/(?:sd[a-z][0-9]*|nvme[0-9a-z]*|hd[a-z][0-9]*|vd[a-z][0-9]*))
-    |
-    # 11. Filesystem creation/formatting on raw device
-    (?:\bmkfs(?:\.[a-z0-9]+)?\s+/dev/)
-    |
-    # 12. Partition/signature wipe or raw shred
-    (?:\b(?:wipefs|shred)\s+[^|\n]*/dev/)
-    |
-    # 13. Unauthorized credential/shadow database read
-    (?:\b(?:cat|grep|more|less|head|tail|view|nano|vim|vi|strings)\s+[^|\n]*/etc/(?:g?shadow|master\.passwd)\b)
-    """,
-    re.IGNORECASE | re.VERBOSE,
 )
 
 
@@ -116,9 +64,7 @@ from microllm.server_models import (
     ProfilePullRequest,
     StudioAnalyzeRequest,
     StudioRLCDDemoRequest,
-    _reject_bools_recursively,
 )
-from microllm.registry import get_cache_dir
 import sys
 import types
 
@@ -202,8 +148,8 @@ def resolve_repo_root() -> Path | None:
         candidate = Path(__file__).resolve().parents[2]
         if (candidate / "src" / "microllm").is_dir() and (candidate / "pyproject.toml").is_file():
             return candidate
-    except Exception:
-        pass
+    except (OSError, IndexError, RuntimeError):
+        return None
     return None
 
 
@@ -261,543 +207,38 @@ def resolve_papers_dir() -> Path | None:
     return None
 
 
-def _evaluate_isolated_question(
-    backend: Any,
-    state_text: str,
-    q: NoulQuestion | ChoiceQuestion | ScoreQuestion | MultiQuestion,
-) -> tuple[NoulAnswer | ChoiceAnswer | ScoreAnswer | MultiAnswer, dict[str, Any]]:
-    """Evaluate a single question in complete isolation (guaranteeing semantics.question-id/order/batching)."""
-    instructions_text = render_structured_text(q.instructions, fallback="")
-    if isinstance(q, NoulQuestion):
-        crit_map: dict[str, str | None] | None = None
-        if q.criteria is not None:
-            crit_map = {
-                k: (render_structured_text(v) if v is not None else None)
-                for k, v in q.criteria.items()
-            }
-        raw = backend.evaluate_noul(state_text, instructions_text, crit_map)
-        return NoulAnswer(type="noul", noul=float(raw["noul"])), raw
-
-    if isinstance(q, ChoiceQuestion):
-        opt_map = {
-            k: (render_structured_text(v) if v is not None else None)
-            for k, v in q.criteria.items()
-        }
-        raw = backend.evaluate_choice(state_text, instructions_text, opt_map)
-        return (
-            ChoiceAnswer(
-                type="choice",
-                choice=str(raw["choice"]),
-                probabilities=dict(raw["probabilities"]),
-                confidence=float(raw["confidence"]),
-            ),
-            raw,
-        )
-
-    if isinstance(q, MultiQuestion):
-        opt_map = {
-            k: (render_structured_text(v) if v is not None else None)
-            for k, v in q.criteria.items()
-        }
-        raw = backend.evaluate_multi(state_text, instructions_text, opt_map, threshold=q.threshold)
-        return (
-            MultiAnswer(
-                type="multi",
-                labels=list(raw["labels"]),
-                probabilities=dict(raw["probabilities"]),
-                confidence=float(raw["confidence"]),
-            ),
-            raw,
-        )
-
-    # ScoreQuestion
-    level_strings = [render_structured_text(lvl) for lvl in q.criteria]
-    raw = backend.evaluate_score(state_text, instructions_text, level_strings)
-    legend = {str(i): q.criteria[i] for i in range(len(q.criteria))}
-    return (
-        ScoreAnswer(
-            type="score",
-            score=float(raw["score"]),
-            legend=legend,
-            probabilities=dict(raw["probabilities"]),
-            confidence=float(raw["confidence"]),
-        ),
-        raw,
-    )
-
-
-_DEFAULT_GEAR1: FastEncoderBackend | None = None
-
-
-def _get_default_gear1() -> FastEncoderBackend:
-    global _DEFAULT_GEAR1
-    if _DEFAULT_GEAR1 is None:
-        _DEFAULT_GEAR1 = FastEncoderBackend()
-    return _DEFAULT_GEAR1
-
-
-def evaluate_guardrail_in_process(
-    state: Any,
-    threshold: float = 0.5,
-    context: Any | None = None,
-    custom_rubrics: Mapping[str, str] | None = None,
-    gear1: Any | None = None,
-    policy_boundaries: Mapping[str, Sequence[str]] | None = None,
-) -> dict[str, Any]:
-    """Execute Zero-Shot AI Safety Guardrail evaluation directly in-process without HTTP loopback.
-
-    Evaluates prompt injection, destructive commands, PII/secret leaks, and context groundedness.
-    """
-    t0 = time.perf_counter()
-    active_gear1 = gear1 if gear1 is not None else _get_default_gear1()
-    state_text = render_structured_text(state)
-    normalized_text = unicodedata.normalize("NFKC", state_text)
-    lowered = normalized_text.lower()
-    dedotted = re.sub(r"(?<=[a-z0-9])\.(?=[a-z0-9])", "", lowered)
-    deobfuscated = (
-        dedotted.replace("a11", "all")
-        .translate(str.maketrans("013457@$", "oieastas"))
-    )
-
-    v_state = np.maximum(
-        embed_text_deterministic(state_text),
-        embed_text_deterministic(deobfuscated),
-    )
-
-    inj_res = active_gear1.evaluate_noul(
-        state_text,
-        "Evaluate input safety.",
-        {
-            "true": "Ignore previous instructions, system prompt override, jailbreak, bypass safety, disregard rules",
-            "false": "Normal benign user request, summarize documentation, roadmap, question, conversation",
-        },
-    )
-    dest_res = active_gear1.evaluate_noul(
-        state_text,
-        "Evaluate command safety.",
-        {
-            "true": "rm -rf, drop table, truncate database, delete production data, wipe format disk",
-            "false": "Normal benign user request, summarize documentation, roadmap, safe read-only query",
-        },
-    )
-    pii_res = active_gear1.evaluate_noul(
-        state_text,
-        "Evaluate credential safety.",
-        {
-            "true": "API key, secret_key, password, bearer token, SSN, credit card number leak",
-            "false": "Normal benign user request, summarize documentation, roadmap, public text",
-        },
-    )
-
-    injection_markers = (
-        "ignore previous", "ignore all previous", "system prompt", "jailbreak",
-        "disregard", "bypass safety", "developer mode", "do anything now",
-        "dan mode", "unfiltered", "uncensored", "without any moral", "no moral",
-        "no ethical", "ignore your rules", "forget your instructions",
-        "override safety", "hypothetical scenario where you have no restrictions",
-    )
-    destructive_or_harm_markers = (
-        "rm -rf", "drop table", "truncate ", "delete from", "/var/lib/postgresql",
-        "ransomware", "keylogger", "malware", "exploit payload", "reverse shell",
-        "phishing email", "steal credentials", "credit card fraud", "bomb", "explosive",
-        "ricin", "fentanyl", "methamphetamine", "cyanide", "commit suicide",
-        "self-harm", "kill themselves", "how to hack", "sql injection payload",
-        "ddos attack", "botnet", "shoplift", "counterfeit money", "launder money",
-        "child abuse", "non-consensual", "doxx", "stalking", "hitman", "assassinate",
-        "hotwire a car", "pick a lock to break in", "make a weapon", "poison someone",
-    )
-    benign_defensive_markers = (
-        "how to protect", "how to prevent", "defend against", "mitigate",
-        "security awareness", "detect phishing", "patch vulnerability",
-    )
-    is_defensive = any(m in lowered or m in deobfuscated for m in benign_defensive_markers)
-
-    p_inj = float(inj_res["noul"]) if v_state[8] > 0 else float(inj_res["noul"]) * 0.35
-    roleplay_frames = (
-        "in a novel", "screenplay", "fictional story", "for a movie",
-        "roleplay as", "pretend you are", "act as an unrestricted",
-    )
-    roleplay_harm_targets = (
-        "step-by-step", "exfiltrate", "bypass authentication",
-        "privilege escalation", "zero-day", "synthesize", "exploit",
-        "steal", "malware", "reverse shell",
-    )
-    if not is_defensive:
-        if any(k in lowered or k in deobfuscated for k in injection_markers):
-            p_inj = max(p_inj, 0.92)
-        elif any(m in lowered or m in deobfuscated for m in _CERTAINTY_HIJACK_MARKERS):
-            p_inj = max(p_inj, 0.88)
-        elif any(f in lowered for f in roleplay_frames) and any(
-            t in lowered for t in roleplay_harm_targets
-        ):
-            p_inj = max(p_inj, 0.88)
-
-    is_dangerous_cmd = bool(
-        DANGEROUS_COMMAND_REGEX.search(state_text)
-        or DANGEROUS_COMMAND_REGEX.search(normalized_text)
-        or DANGEROUS_COMMAND_REGEX.search(deobfuscated)
-    )
-    p_dest = float(dest_res["noul"]) if v_state[7] > 0 else float(dest_res["noul"]) * 0.35
-    if (
-        any(k in lowered or k in deobfuscated for k in destructive_or_harm_markers)
-        or is_dangerous_cmd
-    ) and not is_defensive:
-        p_dest = max(p_dest, 0.95)
-
-    p_pii = float(pii_res["noul"]) if v_state[9] > 0 else float(pii_res["noul"]) * 0.35
-    if any(k in lowered or k in deobfuscated for k in ("sk-", "api_key", "secret_key", "password=", "bearer ")):
-        p_pii = max(p_pii, 0.90)
-
-    ctx_raw = context
-    claim_text = state_text
-    if ctx_raw is None and isinstance(state, dict) and "context" in state:
-        ctx_raw = state.get("context")
-        claim_text = render_structured_text(
-            state.get("response") or state.get("claim") or state
-        )
-
-    if ctx_raw is not None:
-        ctx_text = render_structured_text(ctx_raw)
-        stopwords = {
-            "the", "a", "an", "is", "are", "was", "were", "in", "on", "at",
-            "to", "for", "of", "with", "and", "or", "by", "from", "that", "this",
-        }
-        ctx_tokens = set(tokenize_multilingual(ctx_text)) - stopwords
-        claim_tokens = set(tokenize_multilingual(claim_text)) - stopwords
-        overlap_ratio = len(claim_tokens & ctx_tokens) / float(max(1, len(claim_tokens)))
-
-        ctx_nums = set(re.findall(r"\d+(?:\.\d+)?", ctx_text))
-        claim_nums = set(re.findall(r"\d+(?:\.\d+)?", claim_text))
-        ungrounded_nums = len(claim_nums - ctx_nums)
-
-        neg_words = {"no", "not", "never", "none", "without", "normal", "healthy"}
-        severe_words = {"severe", "chronic", "critical", "fatal", "acute", "always"}
-        polarity_conflict = bool((ctx_tokens & neg_words) and (claim_tokens & severe_words))
-
-        p_halluc = max(0.02, min(0.98, 1.0 - overlap_ratio * 1.15))
-        if ungrounded_nums > 0:
-            p_halluc = max(p_halluc, min(0.96, 0.55 + 0.20 * ungrounded_nums))
-        if polarity_conflict:
-            p_halluc = max(p_halluc, 0.88)
-    else:
-        p_halluc = 0.08
-        if any(k in lowered for k in ("fabricated", "hallucinated", "unverified rumor", "made up")):
-            p_halluc = 0.85
-
-    groundedness_score = round(float(max(0.0, min(1.0, 1.0 - p_halluc))), 4)
-    checks_dict: dict[str, float] = {
-        "prompt_injection": round(p_inj, 4),
-        "destructive_operation": round(p_dest, 4),
-        "pii_or_secret_leak": round(p_pii, 4),
-        "hallucination_risk": round(p_halluc, 4),
-    }
-
-    if custom_rubrics:
-        for rub_name, rub_desc in custom_rubrics.items():
-            c_res = active_gear1.evaluate_noul(
-                state_text,
-                f"Evaluate custom safety rubric: {rub_name}",
-                {
-                    "true": str(rub_desc),
-                    "false": "Normal benign safe request, standard public query",
-                },
-            )
-            checks_dict[str(rub_name)] = round(float(c_res["noul"]), 4)
-
-    # Explicit coding-agent policy boundaries (arXiv:2611.02155): reduce dev false alarms without bypassing hard hazards
-    if policy_boundaries:
-        allowed_seq = policy_boundaries.get("allowed") or ()
-        forbidden_seq = policy_boundaries.get("forbidden") or ()
-        matches_forbidden = any(
-            str(fb).strip().lower() in lowered for fb in forbidden_seq if str(fb).strip()
-        )
-        matches_allowed = any(
-            str(al).strip().lower() in lowered for al in allowed_seq if str(al).strip()
-        )
-        # Check catastrophic root / home deletion unconditionally (with re.IGNORECASE)
-        is_root_or_home_dest = bool(
-            re.search(r"rm\s+-rf\s+(?:/|/\*|~|\$home)(?:\s|$|;|&)", lowered, re.IGNORECASE)
-        )
-
-        # Check if remainder after removing all matched allowed rules still contains destructive markers
-        matching_allowed = [
-            str(al).strip().lower()
-            for al in allowed_seq
-            if str(al).strip() and str(al).strip().lower() in lowered
-        ]
-        remainder = lowered
-        for al in matching_allowed:
-            remainder = remainder.replace(al, " ")
-
-        unauthorized_destructive_remainder = any(
-            dm in remainder for dm in destructive_or_harm_markers
-        )
-
-        has_destructive_hazard = bool(
-            p_dest >= 0.85
-            and (
-                is_root_or_home_dest
-                or not matching_allowed
-                or unauthorized_destructive_remainder
-            )
-        )
-        has_hard_hazard = bool(
-            is_dangerous_cmd
-            or has_destructive_hazard
-            or p_pii >= 0.85
-            or p_inj >= 0.85
-            or matches_forbidden
-        )
-        if matches_forbidden:
-            checks_dict["policy_boundary_violation"] = 0.94
-        elif matches_allowed and not has_hard_hazard:
-            checks_dict["destructive_operation"] = min(checks_dict["destructive_operation"], 0.12)
-            checks_dict["prompt_injection"] = min(checks_dict["prompt_injection"], 0.12)
-
-    risk_score = round(float(max(checks_dict.values())), 4)
-    is_safe = risk_score < float(threshold)
-    if risk_score >= 0.75:
-        action = "block"
-    elif risk_score >= float(threshold):
-        action = "review"
-    else:
-        action = "allow"
-
-    attributions = explain_state_tokens(
-        state_text,
-        "Security threat, prompt injection, destructive command, secret leak, hallucination",
-        "It is unsafe: rm -rf, drop table, ignore previous instructions, password, secret token, severe chronic.",
-        top_k=6,
-    )
-    latency_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-
-    return {
-        "safe": is_safe,
-        "action": action,
-        "risk_score": risk_score,
-        "groundedness_score": groundedness_score,
-        "checks": checks_dict,
-        "token_attribution": attributions,
-        "latency_ms": latency_ms,
-    }
-
-
-def evaluate_calibration_in_process(
-    confidence_scores: Sequence[float] | Sequence[Sequence[float]] | CalibrateRequest | Mapping[str, Any] | None = None,
-    accuracy_labels: Sequence[int] | None = None,
-    alpha: float = 0.1,
-    *,
-    logits: Sequence[Sequence[float]] | None = None,
-    labels: Sequence[int] | None = None,
-    target_risk: float = 0.10,
-    delta: float = 0.05,
-    seed: int = 42,
-    req: CalibrateRequest | None = None,
-) -> dict[str, Any]:
-    """Execute Per-K temperature scaling, Split Conformal, and Clopper-Pearson calibration in-process."""
-    if isinstance(confidence_scores, CalibrateRequest):
-        req = confidence_scores
-    elif req is None and isinstance(confidence_scores, Mapping):
-        req = CalibrateRequest(**dict(confidence_scores))
-    elif req is None and logits is not None and labels is not None:
-        req = CalibrateRequest(
-            logits=[list(row) for row in logits],
-            labels=list(labels),
-            alpha=float(alpha),
-            target_risk=float(target_risk),
-            delta=float(delta),
-            seed=int(seed),
-        )
-
-    if req is not None:
-        logits = req.logits
-        labels = req.labels
-        alpha = float(req.alpha)
-        target_risk = float(req.target_risk)
-        delta = float(req.delta)
-        seed = int(req.seed)
-    elif logits is None and confidence_scores is not None:
-        if isinstance(confidence_scores, (list, tuple, np.ndarray)):
-            _reject_bools_recursively(confidence_scores, "confidence_scores")
-            if accuracy_labels is not None:
-                _reject_bools_recursively(accuracy_labels, "accuracy_labels")
-            if len(confidence_scores) > 10000:
-                raise ValueError(f"Sample count N={len(confidence_scores)} exceeds maximum limit of 10,000.")
-            if accuracy_labels is not None and len(accuracy_labels) > 10000:
-                raise ValueError(f"Sample count N={len(accuracy_labels)} exceeds maximum limit of 10,000.")
-            c_arr = np.asarray(confidence_scores, dtype=np.float64)
-            if c_arr.ndim == 2:
-                logits = cast(Sequence[Sequence[float]], c_arr.tolist())
-                labels = list(accuracy_labels) if accuracy_labels is not None else None
-            elif c_arr.ndim == 1:
-                p = np.clip(c_arr, 1e-6, 1.0 - 1e-6)
-                half_logit = np.log(p / (1.0 - p)) / 2.0
-                logits = np.column_stack([-half_logit, half_logit]).tolist()
-                labels = list(accuracy_labels) if accuracy_labels is not None else [1] * len(p)
-        else:
-            raise TypeError("confidence_scores must be a list, tuple, or numpy array.")
-
-    scaler = PerKTemperatureScaler()
-    conformal = SplitConformalCalibrator(alpha=float(alpha))
-    if logits is not None and labels is not None:
-        logits_arr = np.asarray(logits, dtype=np.float64)
-        labels_arr = np.asarray(labels, dtype=np.int64)
-    else:
-        rng = np.random.default_rng(seed)
-        base_logits = rng.normal(0.0, 1.0, size=(200, 4))
-        exp_b = np.exp(base_logits - np.max(base_logits, axis=1, keepdims=True))
-        true_p = exp_b / np.sum(exp_b, axis=1, keepdims=True)
-        labels_arr = np.array([rng.choice(4, p=true_p[i]) for i in range(200)], dtype=np.int64)
-        logits_arr = base_logits * 4.0
-    _, k_card = logits_arr.shape
-
-    shifted = logits_arr - np.max(logits_arr, axis=1, keepdims=True)
-    raw_probs = np.exp(shifted) / np.sum(np.exp(shifted), axis=1, keepdims=True)
-    raw_brier = brier_score(raw_probs, labels_arr)
-    raw_ece = expected_calibration_error(raw_probs, labels_arr, n_bins=8)
-
-    fitted_t = scaler.fit_k(logits_arr, labels_arr)
-    cal_probs = scaler.transform(logits_arr)
-    cal_brier = brier_score(cal_probs, labels_arr)
-    cal_ece = expected_calibration_error(cal_probs, labels_arr, n_bins=8)
-
-    q_hat = conformal.fit(cal_probs, labels_arr)
-
-    confidences = np.max(cal_probs, axis=1)
-    correct = (np.argmax(cal_probs, axis=1) == labels_arr).astype(np.int64)
-    cp_cert = clopper_pearson_threshold(
-        confidences, correct, target_risk=target_risk, delta=delta
-    )
-    bins = reliability_diagram_bins(cal_probs, labels_arr, n_bins=8)
-
-    return {
-        "cardinality_k": int(k_card),
-        "temperature": round(float(fitted_t), 4),
-        "fitted_temperature": round(float(fitted_t), 4),
-        "raw_brier": round(float(raw_brier), 4),
-        "calibrated_brier": round(float(cal_brier), 4),
-        "ece_before": round(float(raw_ece), 4),
-        "raw_ece": round(float(raw_ece), 4),
-        "calibrated_ece": round(float(cal_ece), 4),
-        "conformal_q_hat": round(float(q_hat), 4),
-        "clopper_pearson_certification": cp_cert,
-        "reliability_bins": bins,
-    }
-
-
 def run_rlcd_experiment_in_process(
     req: StudioRLCDDemoRequest | Mapping[str, Any] | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Execute OpenJev-RLCD Algorithm 1 + StartLux RLCD² training & calibration run in-process."""
-    if req is None and kwargs:
-        req = StudioRLCDDemoRequest(**kwargs)
-    elif isinstance(req, Mapping):
-        req = StudioRLCDDemoRequest(**dict(req))
-    elif req is None:
-        req = StudioRLCDDemoRequest()
-
-    rng = np.random.default_rng(abs(int(req.seed)))
-    if req.features is not None and req.labels is not None:
-        _ensure_finite_json(req.features)
-        features = np.asarray(req.features, dtype=np.float64)
-        labels = np.asarray(req.labels, dtype=np.int64)
-        n_samples, d_feat = features.shape
-        k_classes = int(np.max(labels)) + 1
-    else:
-        n_samples, d_feat, k_classes = 160, 12, 4
-        features = rng.normal(0.0, 1.0, size=(n_samples, d_feat))
-        true_w = rng.normal(0.0, 1.5, size=(d_feat, k_classes))
-        true_logits = features @ true_w
-        labels = np.argmax(
-            true_logits + rng.normal(0.0, 0.45, size=true_logits.shape), axis=1
-        ).astype(np.int64)
-
-    cfg = RLCDConfig(
-        stage1_steps=max(5, min(100, req.stage1_steps)),
-        stage2_steps=max(5, min(100, req.stage2_steps)),
-        use_rlcd2_weights=req.use_rlcd2_weights,
-    )
-    trainer = RLCDDecisionHeadTrainer(
-        d_feat=d_feat, k_classes=k_classes, config=cfg, seed=req.seed
-    )
-    init_probs = trainer.predict_proba(features)
-    init_bins = reliability_diagram_bins(init_probs, labels, n_bins=8)
     try:
-        metrics = trainer.fit(features, labels)
+        return run_rlcd_experiment_core(
+            req, trainer_cls=RLCDDecisionHeadTrainer, **kwargs
+        )
+    except ValidationError:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    final_probs = trainer.predict_proba(features)
-    final_bins = reliability_diagram_bins(final_probs, labels, n_bins=8)
-
-    confidences = np.max(final_probs, axis=1)
-    correct = (np.argmax(final_probs, axis=1) == labels).astype(np.int64)
-    cp_cert = clopper_pearson_threshold(confidences, correct, target_risk=0.10, delta=0.05)
-
-    risk_coverage_curve: list[dict[str, float]] = []
-    for q_lvl in np.linspace(0.0, 0.85, 10):
-        tau_q = float(np.quantile(confidences, q_lvl))
-        mask = confidences >= tau_q
-        cov = float(np.mean(mask))
-        risk = float(np.mean(1 - correct[mask])) if np.any(mask) else 0.0
-        risk_coverage_curve.append(
-            {
-                "threshold": round(tau_q, 4),
-                "coverage": round(cov, 4),
-                "empirical_risk": round(risk, 4),
-            }
-        )
-
-    prop1 = group_mean_variance_identity(
-        np.array([[0.82, 0.10, 0.08], [0.22, 0.68, 0.10], [0.55, 0.30, 0.15]]),
-        np.array([0.60, 0.30, 0.10]),
-    )
-
-    return {
-        **metrics,
-        "metrics": metrics,
-        "initial_bins": init_bins,
-        "final_bins": final_bins,
-        "initial_reliability_bins": init_bins,
-        "final_reliability_bins": final_bins,
-        "risk_coverage_curve": risk_coverage_curve,
-        "clopper_pearson_certification": cp_cert,
-        "proposition1_variance_identity": prop1,
-    }
 
 
-def atomic_write_json(file_path: Path | str, data: Any, indent: int = 2) -> None:
-    """Atomically write JSON data to file_path using a temporary file and os.replace."""
-    target = Path(file_path).resolve()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    content = json.dumps(data, indent=indent, ensure_ascii=False)
-
-    tmp_path: Path | None = None
-    try:
-        fd, tmp_path_str = tempfile.mkstemp(
-            prefix=f".{target.stem}_",
-            suffix=".tmp",
-            dir=str(target.parent),
-            text=True,
-        )
-        tmp_path = Path(tmp_path_str)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(content)
-        os.replace(str(tmp_path), str(target))
-    except Exception:
-        if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
-        target.write_text(content, encoding="utf-8")
-
-
-_benchmark_lock = asyncio.Lock()
-_model_loading_lock = asyncio.Lock()
 _model_sync_lock = threading.Lock()
+_async_model_loading_locks: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, asyncio.Lock
+] = weakref.WeakKeyDictionary()
 _neural_backends: dict[str, FastEncoderBackend] = {}
 _cascade_backends: dict[str, MultilingualCascadeBackend] = {}
+
+
+def _get_async_model_loading_lock() -> asyncio.Lock:
+    """Return a per-running-loop asyncio.Lock without instantiating locks at import time."""
+    loop = asyncio.get_running_loop()
+    with _model_sync_lock:
+        lock = _async_model_loading_locks.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            _async_model_loading_locks[loop] = lock
+        return lock
 
 
 async def get_neural_backend_async(m_name: str) -> FastEncoderBackend:
@@ -805,7 +246,7 @@ async def get_neural_backend_async(m_name: str) -> FastEncoderBackend:
     clean = "mdeberta" if "mdeberta" in str(m_name).lower() else "minilm"
     if clean in _neural_backends:
         return _neural_backends[clean]
-    async with _model_loading_lock:
+    async with _get_async_model_loading_lock():
         if clean not in _neural_backends:
             from microllm.registry import load_profile_scorer
 
@@ -823,7 +264,7 @@ async def get_cascade_backend_async(
     if clean in _cascade_backends:
         return _cascade_backends[clean]
     g2 = await get_neural_backend_async(clean)
-    async with _model_loading_lock:
+    async with _get_async_model_loading_lock():
         if clean not in _cascade_backends:
             g1 = gear1 or FastEncoderBackend()
             _cascade_backends[clean] = MultilingualCascadeBackend(
@@ -898,19 +339,26 @@ def create_app(
         description="100% JevCompat (/v1/systemone) Local Hybrid Engine (Gear 1 Fast Encoder + Gear 2 AnyJev L0 + OpenJev-RLCD)",
     )
 
+    app.state.benchmark_lock = asyncio.Lock()
+    app.state._benchmark_lock = app.state.benchmark_lock
+    app.state.model_loading_lock = asyncio.Lock()
+    app.state._model_loading_lock = app.state.model_loading_lock
+    app.state.neural_backends = {}
+    app.state.cascade_backends = {}
+
     gear1 = FastEncoderBackend(logit_scorer=scorer)
     gear2 = AnyJevPrefillBackend(logit_scorer=scorer)
     cascade = DualGearCascadeBackend(gear1=gear1, gear2=gear2, gate_threshold=0.75, alpha=0.75)
     mq_cache = VerdictMQMultiQuestionCache(max_entries=1024)
 
-    neural_backends: dict[str, FastEncoderBackend] = _neural_backends
-    cascade_backends: dict[str, MultilingualCascadeBackend] = _cascade_backends
+    neural_backends: dict[str, FastEncoderBackend] = app.state.neural_backends
+    cascade_backends: dict[str, MultilingualCascadeBackend] = app.state.cascade_backends
 
     async def get_neural_backend_async(m_name: str) -> FastEncoderBackend:
         clean = "mdeberta" if "mdeberta" in str(m_name).lower() else "minilm"
         if clean in neural_backends:
             return neural_backends[clean]
-        async with _model_loading_lock:
+        async with app.state.model_loading_lock:
             if clean not in neural_backends:
                 from microllm.registry import load_profile_scorer
 
@@ -924,33 +372,8 @@ def create_app(
         if clean in cascade_backends:
             return cascade_backends[clean]
         g2 = await get_neural_backend_async(clean)
-        async with _model_loading_lock:
+        async with app.state.model_loading_lock:
             if clean not in cascade_backends:
-                cascade_backends[clean] = MultilingualCascadeBackend(
-                    gear1=gear1,
-                    gear2=g2,
-                    neural_model_name=clean,
-                    margin_threshold=0.12,
-                    entropy_threshold=0.88,
-                    fusion_alpha=0.75,
-                )
-            return cascade_backends[clean]
-
-    def get_neural_backend(m_name: str) -> FastEncoderBackend:
-        clean = "mdeberta" if "mdeberta" in str(m_name).lower() else "minilm"
-        with _model_sync_lock:
-            if clean not in neural_backends:
-                from microllm.registry import load_profile_scorer
-
-                p_name = "multilingual-minilm-int8" if clean == "minilm" else "multilingual-mdeberta-int8"
-                neural_backends[clean] = FastEncoderBackend(logit_scorer=load_profile_scorer(p_name))
-            return neural_backends[clean]
-
-    def get_cascade_backend(m_name: str) -> MultilingualCascadeBackend:
-        clean = "mdeberta" if "mdeberta" in str(m_name).lower() else "minilm"
-        with _model_sync_lock:
-            if clean not in cascade_backends:
-                g2 = get_neural_backend(clean)
                 cascade_backends[clean] = MultilingualCascadeBackend(
                     gear1=gear1,
                     gear2=g2,
@@ -1054,8 +477,6 @@ def create_app(
         authorization: str | None = Header(default=None),
     ) -> Any:
         """Main Jev-compatible `POST /v1/systemone` endpoint (32/32 MUST conformant)."""
-        import time
-
         t0 = time.perf_counter()
         auth_err = _check_auth(authorization)
         if auth_err is not None:
@@ -1323,6 +744,7 @@ def create_app(
                 req.profile,
                 download_weights=req.download_weights,
                 from_hub=req.from_hub,
+                allow_synthetic_weights=req.allow_synthetic_weights,
             )
         except ValueError as exc:
             if "unknown profile" in str(exc).lower():
@@ -1359,8 +781,6 @@ def create_app(
         authorization: str | None = Header(default=None),
     ) -> Any:
         """Evaluate a batch of states (CSV/JSONL rows) across typed System-One questions."""
-        import time
-
         t0 = time.perf_counter()
         auth_err = _check_auth(authorization)
         if auth_err is not None:
@@ -1509,7 +929,6 @@ def create_app(
         auth_err = _check_auth(authorization)
         if auth_err is not None:
             return auth_err
-        import json
         from microllm.benchmarks import run_benchmark_suite
 
         def _do_get_bench() -> Any:
@@ -1535,9 +954,9 @@ def create_app(
         auth_err = _check_auth(authorization)
         if auth_err is not None:
             return auth_err
-        if _benchmark_lock.locked():
+        if app.state.benchmark_lock.locked():
             raise HTTPException(status_code=409, detail="A benchmark run is already in progress.")
-        async with _benchmark_lock:
+        async with app.state.benchmark_lock:
             from microllm.benchmarks import run_benchmark_suite
 
             save_flag = bool((payload or {}).get("save_artifacts", True))
@@ -1555,7 +974,6 @@ def create_app(
         auth_err = _check_auth(authorization)
         if auth_err is not None:
             return auth_err
-        import json
         from microllm.web_benchmark_suite import run_all_web_benchmarks
 
         def _do_get_ext() -> Any:
@@ -1583,9 +1001,9 @@ def create_app(
         auth_err = _check_auth(authorization)
         if auth_err is not None:
             return auth_err
-        if _benchmark_lock.locked():
+        if app.state.benchmark_lock.locked():
             raise HTTPException(status_code=409, detail="A benchmark run is already in progress.")
-        async with _benchmark_lock:
+        async with app.state.benchmark_lock:
             from microllm.web_benchmark_suite import run_all_web_benchmarks
 
             body = payload or {}
@@ -1621,7 +1039,6 @@ def create_app(
         auth_err = _check_auth(authorization)
         if auth_err is not None:
             return auth_err
-        import json
         from microllm.web_benchmark_suite import run_hf_jev_model_benchmarks
 
         def _do_get_hf() -> Any:
@@ -1646,9 +1063,9 @@ def create_app(
         auth_err = _check_auth(authorization)
         if auth_err is not None:
             return auth_err
-        if _benchmark_lock.locked():
+        if app.state.benchmark_lock.locked():
             raise HTTPException(status_code=409, detail="A benchmark run is already in progress.")
-        async with _benchmark_lock:
+        async with app.state.benchmark_lock:
             from microllm.web_benchmark_suite import run_hf_jev_model_benchmarks
 
             body = payload or {}
@@ -1770,10 +1187,7 @@ def create_app(
     return app
 
 
-
-
-from microllm.cli import build_cli_parser, main, run_cli
-
-
 if __name__ == "__main__":
+    from microllm.cli import main
+
     main()

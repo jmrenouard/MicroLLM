@@ -274,8 +274,10 @@ def test_resolve_nli_entailment_idx_direct() -> None:
     # RoBERTa family heuristic
     assert resolve_nli_entailment_idx(tokenizer_name="roberta-large-mnli") == 2
     assert resolve_nli_entailment_idx(tokenizer_name="facebook/bart-large-mnli") == 2
-    # Unclassified fallback
-    assert resolve_nli_entailment_idx(tokenizer_name="custom-mock-unknown") == -1
+    # Unclassified fallback raises ValueError in strict mode and returns -1 when strict=False
+    with pytest.raises(ValueError):
+        resolve_nli_entailment_idx(tokenizer_name="custom-mock-unknown")
+    assert resolve_nli_entailment_idx(tokenizer_name="custom-mock-unknown", strict=False) == -1
     # Alias verification
     assert resolve_onnx_entailment_index(explicit_idx=1) == 1
 

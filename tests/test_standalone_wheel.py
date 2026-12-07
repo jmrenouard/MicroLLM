@@ -9,7 +9,6 @@ Verifies Audit Point 13 (Feature F13) and `microllm-guard` packaging:
 
 from __future__ import annotations
 
-import glob
 import os
 from pathlib import Path
 import shutil
@@ -66,6 +65,9 @@ def test_standalone_wheel_archive_contains_all_package_data(built_wheel: Path) -
 
         # 1. Verify core & microllm-guard modules packaged
         assert "microllm/__init__.py" in namelist
+        assert "microllm/cli.py" in namelist
+        assert "microllm/guardrail_engine.py" in namelist
+        assert "microllm/benchmark_telemetry.py" in namelist
         assert "microllm/server.py" in namelist
         assert "microllm/mcp_server.py" in namelist
         assert "microllm/guard.py" in namelist
@@ -108,8 +110,8 @@ def test_standalone_wheel_archive_contains_all_package_data(built_wheel: Path) -
         ep_files = [n for n in namelist if n.endswith("entry_points.txt")]
         assert len(ep_files) == 1
         ep_content = zf.read(ep_files[0]).decode("utf-8")
-        assert "microllm = microllm.server:main" in ep_content
-        assert "micro-jev = microllm.server:main" in ep_content
+        assert "microllm = microllm.cli:main" in ep_content
+        assert "micro-jev = microllm.cli:main" in ep_content
         assert "microllm-guard = microllm.guard_cli:main" in ep_content
 
 

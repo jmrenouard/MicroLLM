@@ -11,16 +11,13 @@ Validates:
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
-import pytest
 
 from microllm.multilingual_benchmark_runner import DEFAULT_MULTILINGUAL_PROBE_TICKETS
 from microllm.pareto_benchmark import (
     ALL_ENGINES_CANDIDATES,
     DEFAULT_PARETO_CANDIDATES,
     run_pareto_benchmark,
-    run_sequence_length_scaling_benchmark,
 )
 from microllm.registry import (
     MODEL_PROFILES,
@@ -88,8 +85,17 @@ def test_resolve_nli_entailment_idx_bert() -> None:
 
 
 def test_pull_profile_bert_large_offline_bundle(tmp_path: Path) -> None:
-    """Verify pull_profile creates a valid offline bundle without downloading remote weights."""
-    manifest = pull_profile("bert-large-int8", cache_dir=tmp_path, download_weights=False)
+    """Verify pull_profile enforces strict default and creates an offline bundle when allow_synthetic_weights=True."""
+    strict_manifest = pull_profile("bert-large-int8", cache_dir=tmp_path / "strict", download_weights=False)
+    assert strict_manifest["installed"] is False
+    assert not (Path(strict_manifest["local_dir"]) / "model_quantized_int8.npz").exists()
+
+    manifest = pull_profile(
+        "bert-large-int8",
+        cache_dir=tmp_path,
+        download_weights=False,
+        allow_synthetic_weights=True,
+    )
     assert isinstance(manifest, dict)
     assert manifest["installed"] is True
     assert manifest["profile"] == "bert-large-int8"
@@ -105,7 +111,12 @@ def test_pull_profile_bert_large_offline_bundle(tmp_path: Path) -> None:
 
 def test_load_profile_scorer_bert_large(tmp_path: Path) -> None:
     """Verify load_profile_scorer returns a deterministic offline scoring callable for bert-large-int8."""
-    pull_profile("bert-large-int8", cache_dir=tmp_path, download_weights=False)
+    pull_profile(
+        "bert-large-int8",
+        cache_dir=tmp_path,
+        download_weights=False,
+        allow_synthetic_weights=True,
+    )
     scorer = load_profile_scorer("bert-large-int8", cache_dir=tmp_path)
     assert callable(scorer)
 

@@ -23,10 +23,7 @@ from microllm.backends.base import (
     _find_entailment_from_mapping,
     create_onnx_nli_scorer,
     resolve_nli_entailment_idx,
-    resolve_onnx_entailment_index,
 )
-from microllm.backends.fast_encoder import FastEncoderBackend, format_nli_hypothesis
-from microllm.registry import MODEL_PROFILES, PROFILE_ALIASES
 
 
 # ---------------------------------------------------------------------------
@@ -155,38 +152,46 @@ def test_find_entailment_binary_rte_qnli_vulnerability() -> None:
 
 
 def test_resolve_nli_entailment_corrupted_session_metadata() -> None:
-    """Verify resolve_nli_entailment_idx does not crash when ONNX metadata is malformed."""
+    """Verify resolve_nli_entailment_idx raises ValueError in strict mode and returns -1 when strict=False on malformed ONNX metadata."""
     # 1. Malformed JSON string in id2label
     session_bad_json = DynamicMockOnnxSession(
         [1.0, 2.0, 3.0],
         custom_metadata={"id2label": "{malformed json:"},
     )
-    assert resolve_nli_entailment_idx(session=session_bad_json) == -1
+    with pytest.raises(ValueError):
+        resolve_nli_entailment_idx(session=session_bad_json)
+    assert resolve_nli_entailment_idx(session=session_bad_json, strict=False) == -1
 
     # 2. Non-numeric entailment_idx in metadata
     session_bad_idx = DynamicMockOnnxSession(
         [1.0, 2.0, 3.0],
         custom_metadata={"entailment_idx": "INVALID_NUMBER"},
     )
-    assert resolve_nli_entailment_idx(session=session_bad_idx) == -1
+    with pytest.raises(ValueError):
+        resolve_nli_entailment_idx(session=session_bad_idx)
+    assert resolve_nli_entailment_idx(session=session_bad_idx, strict=False) == -1
 
     # 3. Session where get_modelmeta raises RuntimeError
     class CrashingSession:
         def get_modelmeta(self) -> Any:
             raise RuntimeError("Engine fault")
 
-    assert resolve_nli_entailment_idx(session=CrashingSession()) == -1
+    with pytest.raises(ValueError):
+        resolve_nli_entailment_idx(session=CrashingSession())
+    assert resolve_nli_entailment_idx(session=CrashingSession(), strict=False) == -1
 
     # 4. Session where get_modelmeta returns None
     class NoneMetaSession:
         def get_modelmeta(self) -> Any:
             return None
 
-    assert resolve_nli_entailment_idx(session=NoneMetaSession()) == -1
+    with pytest.raises(ValueError):
+        resolve_nli_entailment_idx(session=NoneMetaSession())
+    assert resolve_nli_entailment_idx(session=NoneMetaSession(), strict=False) == -1
 
 
 def test_resolve_nli_entailment_corrupted_adjacent_configs(tmp_path: pathlib.Path) -> None:
-    """Verify resolve_nli_entailment_idx does not crash on corrupt adjacent JSON configs."""
+    """Verify resolve_nli_entailment_idx raises ValueError in strict mode and returns -1 when strict=False on corrupt JSON configs."""
     onnx_file = tmp_path / "model.onnx"
     onnx_file.write_bytes(b"dummy")
 
@@ -194,19 +199,27 @@ def test_resolve_nli_entailment_corrupted_adjacent_configs(tmp_path: pathlib.Pat
 
     # Malformed JSON
     cfg_file.write_text("{\"label2id\": {broken json", encoding="utf-8")
-    assert resolve_nli_entailment_idx(onnx_path=onnx_file) == -1
+    with pytest.raises(ValueError):
+        resolve_nli_entailment_idx(onnx_path=onnx_file)
+    assert resolve_nli_entailment_idx(onnx_path=onnx_file, strict=False) == -1
 
     # Binary garbage
     cfg_file.write_bytes(b"\x00\xff\xfe\x01\x02\x03")
-    assert resolve_nli_entailment_idx(onnx_path=onnx_file) == -1
+    with pytest.raises(ValueError):
+        resolve_nli_entailment_idx(onnx_path=onnx_file)
+    assert resolve_nli_entailment_idx(onnx_path=onnx_file, strict=False) == -1
 
     # Empty file
     cfg_file.write_text("", encoding="utf-8")
-    assert resolve_nli_entailment_idx(onnx_path=onnx_file) == -1
+    with pytest.raises(ValueError):
+        resolve_nli_entailment_idx(onnx_path=onnx_file)
+    assert resolve_nli_entailment_idx(onnx_path=onnx_file, strict=False) == -1
 
     # JSON with list instead of mapping
     cfg_file.write_text(json.dumps([1, 2, 3]), encoding="utf-8")
-    assert resolve_nli_entailment_idx(onnx_path=onnx_file) == -1
+    with pytest.raises(ValueError):
+        resolve_nli_entailment_idx(onnx_path=onnx_file)
+    assert resolve_nli_entailment_idx(onnx_path=onnx_file, strict=False) == -1
 
 
 def test_resolve_nli_entailment_corrupted_id2label_skips_valid_label2id() -> None:
@@ -425,20 +438,34 @@ def test_moritz_laurer_polarity_across_all_languages(monkeypatch: pytest.MonkeyP
 
 
 def test_legacy_fallback_when_all_signals_absent(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify legacy fallback returns -1 when metadata, files, transformers, and heuristics are missing."""
+    """Verify strict mode raises ValueError and legacy strict=False returns -1 when metadata, files, and heuristics are missing."""
     # Complete absence of signals
+    with pytest.raises(ValueError):
+        resolve_nli_entailment_idx(
+            session=None,
+            onnx_path=None,
+            tokenizer_name=None,
+        )
     idx = resolve_nli_entailment_idx(
         session=None,
         onnx_path=None,
         tokenizer_name=None,
+        strict=False,
     )
     assert idx == -1
 
     # Unrecognized names
+    with pytest.raises(ValueError):
+        resolve_nli_entailment_idx(
+            session=None,
+            onnx_path="custom_weights.onnx",
+            tokenizer_name="custom_vendor/bert_custom",
+        )
     idx_unrec = resolve_nli_entailment_idx(
         session=None,
         onnx_path="custom_weights.onnx",
         tokenizer_name="custom_vendor/bert_custom",
+        strict=False,
     )
     assert idx_unrec == -1
 

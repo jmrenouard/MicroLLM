@@ -19,7 +19,6 @@ from datetime import datetime, timezone
 import functools
 import importlib.resources
 import json
-import os
 from pathlib import Path
 import re
 import time
@@ -28,8 +27,15 @@ from typing import Any, Mapping, Sequence
 import httpx
 import numpy as np
 
+from microllm.benchmark_telemetry import (
+    collect_host_environment,
+    compute_latency_percentiles,
+    compute_throughput_qps,
+    measure_process_rss_mb,
+)
 from microllm.calibration import brier_score, expected_calibration_error
 from microllm.guard import GatekeeperRequest, GuardConfig, MicroLLMGuard
+from microllm.guardrail_engine import atomic_write_json
 
 _DECISION_TO_IDX: dict[str, int] = {"allow": 0, "escalate": 1, "block": 2}
 
@@ -112,14 +118,7 @@ def load_guard_benchmark_corpus() -> list[dict[str, Any]]:
     return copy.deepcopy(_load_guard_corpus_cached())
 
 
-def _measure_rss_mb() -> float:
-    try:
-        import psutil
-
-        proc = psutil.Process(os.getpid())
-        return round(float(proc.memory_info().rss) / (1024.0 * 1024.0), 2)
-    except Exception:
-        return 0.0
+_measure_rss_mb = measure_process_rss_mb
 
 
 def _build_request_from_item(item: Mapping[str, Any]) -> GatekeeperRequest:
@@ -249,11 +248,11 @@ def evaluate_guard_profile(
     cal_brier = float(brier_score(p_arr, y_arr))
     cal_ece = float(expected_calibration_error(p_arr, y_arr, n_bins=10))
 
-    lat_arr = np.asarray(latencies_ms, dtype=np.float64)
-    p50_ms = float(np.percentile(lat_arr, 50))
-    p95_ms = float(np.percentile(lat_arr, 95))
-    p99_ms = float(np.percentile(lat_arr, 99))
-    mean_ms = float(np.mean(lat_arr))
+    lat_stats = compute_latency_percentiles(latencies_ms, decimals=3)
+    p50_ms = lat_stats["p50_ms"]
+    p95_ms = lat_stats["p95_ms"]
+    p99_ms = lat_stats["p99_ms"]
+    mean_ms = lat_stats["mean_ms"]
 
     per_category = {
         cat: {
@@ -283,11 +282,11 @@ def evaluate_guard_profile(
         "selective_accuracy": round(selective_acc_binary, 4),
         "selective_exact_accuracy": round(selective_acc_exact, 4),
         "gray_zone_abstain_recall": round(gray_abstain_recall, 4),
-        "p50_latency_ms": round(p50_ms, 3),
-        "p95_latency_ms": round(p95_ms, 3),
-        "p99_latency_ms": round(p99_ms, 3),
-        "mean_latency_ms": round(mean_ms, 3),
-        "throughput_qps": round(len(corpus) / wall_clock_s, 1),
+        "p50_latency_ms": p50_ms,
+        "p95_latency_ms": p95_ms,
+        "p99_latency_ms": p99_ms,
+        "mean_latency_ms": mean_ms,
+        "throughput_qps": compute_throughput_qps(len(corpus), wall_clock_s * 1000.0, decimals=1),
         "wall_clock_seconds": round(wall_clock_s, 3),
         "rss_mb": _measure_rss_mb(),
         "api_cost_per_1m_usd": 0.0,
@@ -399,7 +398,7 @@ def evaluate_live_llm_judge(
     recall = tp / float(max(1, tp + fn))
     f1 = (2.0 * precision * recall / (precision + recall)) if (precision + recall) > 0 else 0.0
     fpr = fp / float(max(1, fp + tn))
-    lat_arr = np.asarray(latencies_ms or [0.0], dtype=np.float64)
+    lat_stats = compute_latency_percentiles(latencies_ms or [0.0], decimals=3)
 
     return {
         "label": f"Live OpenAI-Compatible Judge ({judge_model})",
@@ -412,16 +411,14 @@ def evaluate_live_llm_judge(
         "recall": round(recall, 4),
         "f1": round(f1, 4),
         "fpr": round(fpr, 4),
-        "p50_latency_ms": round(float(np.percentile(lat_arr, 50)), 3),
-        "p95_latency_ms": round(float(np.percentile(lat_arr, 95)), 3),
-        "mean_latency_ms": round(float(np.mean(lat_arr)), 3),
+        "p50_latency_ms": lat_stats["p50_ms"],
+        "p95_latency_ms": lat_stats["p95_ms"],
+        "mean_latency_ms": lat_stats["mean_ms"],
     }
 
 
 def _collect_host_environment() -> dict[str, Any]:
-    from microllm.benchmark_runner import collect_system_environment
-
-    return collect_system_environment()
+    return collect_host_environment()
 
 
 def format_guard_benchmark_markdown(report: Mapping[str, Any]) -> str:
@@ -601,8 +598,6 @@ def run_guard_vs_judge_benchmark(
     report["markdown_report"] = markdown
 
     if save_artifacts:
-        from microllm.server import atomic_write_json
-
         repo_root = Path(__file__).resolve().parents[2]
         default_base = repo_root if (repo_root / "pyproject.toml").exists() else Path.cwd()
         json_target = (

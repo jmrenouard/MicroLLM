@@ -7,7 +7,6 @@ asserting edge conditions, size boundaries, type rejection, and concurrency isol
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 import time
 import pytest
@@ -296,12 +295,12 @@ def test_tier2_p07_01_benchmark_double_post_immediate_409(test_client: TestClien
     assert r1.status_code in (200, 409)
 
 
-def test_tier2_p07_02_benchmark_run_cancelled_releases_lock():
+def test_tier2_p07_02_benchmark_run_cancelled_releases_lock(test_client: TestClient):
     """Verify benchmark lock is in unlocked state when no task is running."""
-    import microllm.server as server_module
-    lock = getattr(server_module, "_benchmark_lock", None)
-    if lock is not None and hasattr(lock, "locked"):
-        assert not lock.locked()
+    lock = getattr(test_client.app.state, "benchmark_lock", None)
+    assert lock is not None
+    assert getattr(test_client.app.state, "_benchmark_lock", None) is lock
+    assert hasattr(lock, "locked") and not lock.locked()
 
 
 def test_tier2_p07_03_atomic_write_disk_full_simulation(tmp_path: Path):
@@ -348,10 +347,11 @@ def test_tier2_p08_01_systemone_50_concurrent_requests_no_event_loop_lag(test_cl
         assert resp.status_code == 200
 
 
-def test_tier2_p08_02_model_init_lock_timeout_handling():
-    """Verify server exposes async model initialization lock."""
-    import microllm.server as server_module
-    assert hasattr(server_module, "_model_loading_lock") or hasattr(server_module, "_model_init_lock")
+def test_tier2_p08_02_model_init_lock_timeout_handling(test_client: TestClient):
+    """Verify server exposes async model initialization lock on app.state."""
+    lock = getattr(test_client.app.state, "model_loading_lock", None)
+    assert lock is not None
+    assert getattr(test_client.app.state, "_model_loading_lock", None) is lock
 
 
 def test_tier2_p08_03_batch_500_items_boundary_accepted(test_client: TestClient, sample_choice_question: dict):

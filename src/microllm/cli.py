@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import sys
 from typing import Any
-import uvicorn
 
 def build_cli_parser() -> Any:
     """Build and return the MicroLLM CLI argument parser."""
@@ -67,6 +66,12 @@ def build_cli_parser() -> Any:
     pull_p.add_argument("--cache-dir", default=None, help="Custom cache directory")
     pull_p.add_argument("--download", action="store_true", help="Fetch remote HF config metadata")
     pull_p.add_argument("--from-hub", dest="from_hub", action="store_true", help="Download quantized ONNX model from Hugging Face Hub")
+    pull_p.add_argument(
+        "--allow-synthetic",
+        dest="allow_synthetic_weights",
+        action="store_true",
+        help="Allow deterministic synthetic INT8 weights when offline or without Hub download",
+    )
 
     sub.add_parser("mcp", help="Run the Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio")
 
@@ -385,6 +390,8 @@ def run_cli(argv: list[str] | None = None) -> int:
 
         return publish_cli(parsed)
     if parsed.command == "serve":
+        import uvicorn
+
         if parsed.multilingual_strategy:
             os.environ["MICROLLM_MULTILINGUAL_STRATEGY"] = str(parsed.multilingual_strategy)
         if parsed.neural_model:
@@ -416,8 +423,15 @@ def run_cli(argv: list[str] | None = None) -> int:
             cache_dir=parsed.cache_dir,
             download_weights=parsed.download,
             from_hub=bool(getattr(parsed, "from_hub", False)),
+            allow_synthetic_weights=bool(getattr(parsed, "allow_synthetic_weights", False)),
         )
         print(json.dumps(manifest, indent=2))
+        if not manifest.get("installed", False):
+            sys.stderr.write(
+                f"Error: profile '{parsed.profile}' weights not installed "
+                f"({manifest.get('status')}). Pass --from-hub or --allow-synthetic.\n"
+            )
+            return 1
         return 0
     if parsed.command == "mcp":
         from microllm.mcp_server import run_mcp_stdio_server

@@ -77,8 +77,9 @@ def evaluate_studio_multi_mode(
     target_language: str = "auto",
 ) -> tuple[str, str, dict[str, float], dict[str, Any], str]:
     """Evaluate single or multi-question payload from either Visual Builder Mode or Raw JSON Mode."""
+    from microllm.guardrail_engine import _evaluate_isolated_question
     from microllm.lexicons.normalizer import detect_language_fast
-    from microllm.server import StudioAnalyzeRequest, _evaluate_isolated_question
+    from microllm.server_models import StudioAnalyzeRequest
 
     t0 = time.perf_counter()
     raw_state = state_input.strip() or "Empty state"
@@ -530,7 +531,7 @@ def run_guardrail_with_custom_rubrics(
     custom_rubrics_text: str = "",
 ) -> tuple[str, str, dict[str, float], dict[str, Any]]:
     """Run the 4-rubric AI Safety Guardrail + optional custom enterprise policy rubrics."""
-    from microllm.server import evaluate_guardrail_in_process
+    from microllm.guardrail_engine import evaluate_guardrail_in_process
 
     custom_map: dict[str, str] = {}
     for line in custom_rubrics_text.splitlines():
@@ -574,9 +575,9 @@ def run_rlcd_lab_gradio(
     use_rlcd2_weights: bool = True,
 ) -> tuple[str, dict[str, Any]]:
     """Execute OpenJev-RLCD Stage 1 (Pathwise Brier) + Stage 2 (LOO REINFORCE + KL) in Gradio."""
-    from microllm.server import run_rlcd_experiment_in_process
+    from microllm.guardrail_engine import run_rlcd_experiment_core
 
-    d = run_rlcd_experiment_in_process(
+    d = run_rlcd_experiment_core(
         stage1_steps=int(stage1_steps),
         stage2_steps=int(stage2_steps),
         use_rlcd2_weights=bool(use_rlcd2_weights),

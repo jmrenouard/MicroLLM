@@ -580,12 +580,27 @@ def test_four_official_huggingface_models_registered_and_documented(tmp_path: Pa
         assert entry["url"] == f"https://huggingface.co/{repo_id}"
 
     assert {"fast-cpu-int8", "guardrail", "multilingual", "rlcd2-decision-head"} <= set(MODEL_PROFILES.keys())
-    manifest = pull_profile("rlcd2-decision-head", cache_dir=tmp_path, download_weights=False, from_hub=False)
+    strict_manifest = pull_profile("rlcd2-decision-head", cache_dir=tmp_path / "strict", download_weights=False, from_hub=False)
+    assert strict_manifest["installed"] is False
+
+    manifest = pull_profile(
+        "rlcd2-decision-head",
+        cache_dir=tmp_path,
+        download_weights=False,
+        from_hub=False,
+        allow_synthetic_weights=True,
+    )
     assert manifest["installed"] is True
     assert manifest["microllm_hf_repo"] == "jmrenouard/microllm-rlcd2-decision-head"
 
     # Also test pulling via full HF repo_id alias
-    alias_manifest = pull_profile("jmrenouard/microllm-guardrail-int8", cache_dir=tmp_path, download_weights=False, from_hub=False)
+    alias_manifest = pull_profile(
+        "jmrenouard/microllm-guardrail-int8",
+        cache_dir=tmp_path,
+        download_weights=False,
+        from_hub=False,
+        allow_synthetic_weights=True,
+    )
     assert alias_manifest["profile"] == "guardrail"
 
     root_readme = ROOT_README.read_text(encoding="utf-8")

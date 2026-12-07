@@ -13,7 +13,6 @@ from microllm.backends.base import (
     explain_counterfactual,
 )
 from microllm.backends.cascade import (
-    DualGearCascadeBackend,
     compute_adaptive_alpha,
 )
 from microllm.backends.prefill_llm import (
@@ -181,7 +180,9 @@ def test_idea_012_and_014_embedding_cache_and_profile_verification(tmp_path: pat
     v2 = embed_text_deterministic("Urgent double billing invoice refund request")
     assert np.allclose(v1, v2)
 
-    manifest = pull_profile("fast-cpu-int8", cache_dir=tmp_path)
+    strict_manifest = pull_profile("fast-cpu-int8", cache_dir=tmp_path)
+    assert strict_manifest["installed"] is False
+    manifest = pull_profile("fast-cpu-int8", cache_dir=tmp_path, allow_synthetic_weights=True)
     assert "sha256_checksum" in manifest
     verification = verify_profile("fast-cpu-int8", cache_dir=tmp_path)
     assert verification["verified"] is True

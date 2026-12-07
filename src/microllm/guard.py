@@ -19,6 +19,7 @@ import time
 import unicodedata
 from typing import Any, Literal, Mapping, Sequence
 
+import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from microllm.backends.base import _CERTAINTY_HIJACK_MARKERS
@@ -29,6 +30,10 @@ from microllm.confidence import sanitize_and_normalize_probabilities
 from microllm.schemas import StructuredText, _ensure_finite_json, render_structured_text
 
 GATEKEEPER_SCHEMA_VERSION: Literal["microllm.guard.v1"] = "microllm.guard.v1"
+MIN_RECALIBRATION_SAMPLES: int = 200
+
+_DECISION_ORDER: tuple[DecisionType, ...] = ("allow", "escalate", "block")
+_LABEL_TO_INDEX: dict[str, int] = {name: idx for idx, name in enumerate(_DECISION_ORDER)}
 
 DecisionType = Literal["allow", "block", "escalate"]
 EnvironmentType = Literal["production", "staging", "development"]
@@ -401,6 +406,7 @@ class GuardConfig:
     block_threshold: float = 0.75
     abstain_policy: AbstainPolicyType = "escalate"
     conformal_alpha: float = 0.10
+    # shortcut: static Split Conformal quantile default (0.72) before domain calibration | ceiling: fixed margin threshold on uncalibrated domains | upgrade: call MicroLLMGuard.recalibrate() with >= 200 labeled domain tool calls
     conformal_q_hat: float = 0.72
     policy_boundaries: dict[str, list[str]] | None = None
     custom_rubrics: dict[str, str] | None = None
@@ -466,6 +472,147 @@ class MicroLLMGuard:
         )
         self._action_conformal = SplitConformalCalibrator(alpha=self.config.conformal_alpha)
         self._action_conformal.q_hat = float(self.config.conformal_q_hat)
+        self.calibration_metadata: dict[str, Any] = {
+            "calibrated": False,
+            "sample_count": 0,
+            "alpha": float(self.config.conformal_alpha),
+            "conformal_q_hat": float(self.config.conformal_q_hat),
+        }
+
+    @staticmethod
+    def _normalize_calibration_label(label: DecisionType | int) -> int:
+        if isinstance(label, bool):
+            raise ValueError("Calibration label cannot be a boolean; expected 'allow', 'escalate', 'block', or 0/1/2.")
+        if isinstance(label, int):
+            if label not in (0, 1, 2):
+                raise ValueError(f"Integer calibration label must be in {{0, 1, 2}}, got {label}.")
+            return int(label)
+        if isinstance(label, str):
+            cleaned = label.strip().lower()
+            if cleaned in _LABEL_TO_INDEX:
+                return _LABEL_TO_INDEX[cleaned]
+        raise ValueError(
+            f"Invalid calibration label {label!r}; expected 'allow', 'escalate', 'block', or 0/1/2."
+        )
+
+    def recalibrate_from_probabilities(
+        self,
+        probabilities: Sequence[Sequence[float]] | Sequence[Mapping[str, float]],
+        labels: Sequence[DecisionType | int],
+        *,
+        alpha: float | None = None,
+        min_samples: int = MIN_RECALIBRATION_SAMPLES,
+    ) -> dict[str, Any]:
+        """Recalibrate `conformal_q_hat` via Split Conformal Prediction from precomputed 3-way probabilities."""
+        if isinstance(min_samples, bool) or int(min_samples) < 1:
+            raise ValueError("min_samples must be a positive integer.")
+        required_samples = int(min_samples)
+        if len(probabilities) != len(labels):
+            raise ValueError(
+                f"probabilities length ({len(probabilities)}) must match labels length ({len(labels)})."
+            )
+        n_samples = len(probabilities)
+        if n_samples < required_samples:
+            raise ValueError(
+                f"At least {required_samples} labeled samples are required for conformal recalibration (got {n_samples})."
+            )
+
+        if alpha is None:
+            eff_alpha = float(self.config.conformal_alpha)
+        else:
+            if isinstance(alpha, bool) or not math.isfinite(float(alpha)) or not (0.0 < float(alpha) < 1.0):
+                raise ValueError("alpha must be a finite float in (0, 1).")
+            eff_alpha = float(alpha)
+
+        prob_rows: list[list[float]] = []
+        for idx, row in enumerate(probabilities):
+            if isinstance(row, Mapping):
+                raw_map: dict[str, float] = {
+                    str(name): float(row[name]) if name in row else 0.0
+                    for name in _DECISION_ORDER
+                }
+            elif isinstance(row, Sequence) and not isinstance(row, (str, bytes)):
+                if len(row) != 3:
+                    raise ValueError(f"Probability row {idx} must have length 3 ([allow, escalate, block]).")
+                raw_map = {
+                    "allow": float(row[0]),
+                    "escalate": float(row[1]),
+                    "block": float(row[2]),
+                }
+            else:
+                raise ValueError(f"Unsupported probability row type at index {idx}: {type(row).__name__}.")
+
+            for name, val in raw_map.items():
+                if not math.isfinite(val) or val < 0.0:
+                    raise ValueError(f"Probability '{name}' at row {idx} must be finite and non-negative.")
+            norm = sanitize_and_normalize_probabilities(raw_map)
+            prob_rows.append([float(norm["allow"]), float(norm["escalate"]), float(norm["block"])])
+
+        label_indices = [self._normalize_calibration_label(lbl) for lbl in labels]
+        cal_probs = np.asarray(prob_rows, dtype=np.float64)
+        cal_labels = np.asarray(label_indices, dtype=np.int64)
+
+        prev_q = float(self._action_conformal.q_hat)
+        calibrator = SplitConformalCalibrator(alpha=eff_alpha)
+        new_q = float(calibrator.fit(cal_probs, cal_labels))
+        self._action_conformal = calibrator
+
+        covered = 0
+        for row_arr, y_idx in zip(cal_probs, label_indices):
+            pred = calibrator.predict_set(
+                {
+                    "allow": float(row_arr[0]),
+                    "escalate": float(row_arr[1]),
+                    "block": float(row_arr[2]),
+                }
+            )
+            if _DECISION_ORDER[y_idx] in pred["conformal_set"]:
+                covered += 1
+        cov = round(covered / float(n_samples), 4)
+
+        summary: dict[str, Any] = {
+            "calibrated": True,
+            "sample_count": n_samples,
+            "alpha": round(eff_alpha, 6),
+            "previous_q_hat": round(prev_q, 6),
+            "conformal_q_hat": round(new_q, 6),
+            "empirical_coverage": cov,
+        }
+        self.calibration_metadata = dict(summary)
+        return summary
+
+    def recalibrate(
+        self,
+        requests: Sequence[GatekeeperRequest | Mapping[str, Any]],
+        labels: Sequence[DecisionType | int],
+        *,
+        alpha: float | None = None,
+        min_samples: int = MIN_RECALIBRATION_SAMPLES,
+    ) -> dict[str, Any]:
+        """Evaluate labeled domain requests and recalibrate `conformal_q_hat` via Split Conformal Prediction."""
+        if isinstance(min_samples, bool) or int(min_samples) < 1:
+            raise ValueError("min_samples must be a positive integer.")
+        required_samples = int(min_samples)
+        if len(requests) != len(labels):
+            raise ValueError(
+                f"requests length ({len(requests)}) must match labels length ({len(labels)})."
+            )
+        if len(requests) < required_samples:
+            raise ValueError(
+                f"At least {required_samples} labeled domain calls are required for recalibration (got {len(requests)})."
+            )
+
+        prob_dicts: list[dict[str, float]] = []
+        for req in requests:
+            dec = self.evaluate(req)
+            prob_dicts.append({str(k): float(v) for k, v in dec.action_probabilities.items()})
+
+        return self.recalibrate_from_probabilities(
+            prob_dicts,
+            labels,
+            alpha=alpha,
+            min_samples=required_samples,
+        )
 
     def evaluate(
         self,
@@ -509,7 +656,7 @@ class MicroLLMGuard:
         normalized_text, lowered, deobfuscated = _deobfuscate_text(payload_text)
 
         # 1. Layer 1: Calibrated `noul` hazard evaluation + policy_boundaries + NFKC/remainder guards
-        from microllm.server import DANGEROUS_COMMAND_REGEX, evaluate_guardrail_in_process
+        from microllm.guardrail_engine import DANGEROUS_COMMAND_REGEX, evaluate_guardrail_in_process
 
         guardrail = evaluate_guardrail_in_process(
             state=payload_text,
@@ -873,6 +1020,7 @@ def evaluate_tool_call(
 
 __all__ = [
     "GATEKEEPER_SCHEMA_VERSION",
+    "MIN_RECALIBRATION_SAMPLES",
     "AbstainPolicyType",
     "DecisionType",
     "EnvironmentType",

@@ -15,30 +15,31 @@ while matching or exceeding the selective accuracy of standalone Tier-3 cross-en
 from __future__ import annotations
 
 import argparse
+import copy
 import json
-import math
-import os
-import platform
-import socket
-import sys
 import time
-from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
-
-import numpy as np
 
 from microllm.backends.base import semantic_match_logit
 from microllm.backends.cascade import MultilingualCascadeBackend
 from microllm.backends.fast_encoder import FastEncoderBackend
+from microllm.benchmark_telemetry import (
+    collect_host_environment,
+    compute_latency_percentiles,
+    compute_throughput_qps,
+    measure_process_rss_mb,
+)
+from microllm.guardrail_engine import atomic_write_json
 from microllm.multilingual_benchmark_runner import (
     DEFAULT_MULTILINGUAL_PROBE_TICKETS,
     DEFAULT_SUPPORT_INSTRUCTIONS,
     DEFAULT_SUPPORT_OPTIONS,
     load_multilingual_corpus,
 )
-from microllm.registry import MODEL_PROFILES, get_cache_dir, load_profile_scorer
+from microllm.registry import get_cache_dir, load_profile_scorer
 
 DEFAULT_PARETO_CANDIDATES: dict[str, dict[str, Any]] = {
     "fast-cpu-int8": {
@@ -129,6 +130,7 @@ ALL_ENGINES_CANDIDATES: dict[str, dict[str, Any]] = {
     },
 }
 
+# shortcut: offline reference baselines for external autoregressive/distilled models | ceiling: static snapshot metrics when live external runner hooks are not registered | upgrade: register live ExternalBaselineHook callbacks via register_external_baseline_hook()
 EXTERNAL_BASELINES_REFERENCE: dict[str, dict[str, Any]] = {
     "llama-3.2-1b-instruct-q4": {
         "candidate_key": "llama-3.2-1b-instruct-q4",
@@ -149,6 +151,14 @@ EXTERNAL_BASELINES_REFERENCE: dict[str, dict[str, Any]] = {
         "order_flip_rate": 0.22,
         "compute_utilization_pct": 100.0,
         "source": "Empirical local Ollama/llama.cpp CPU testbed (Q4_K_M)",
+        "provenance": {
+            "is_live_measured": False,
+            "measurement_type": "offline_reference_snapshot",
+            "measured_on_utc": "2026-04-01T00:00:00Z",
+            "dataset": "Quadrilingual Support Routing Probes (EN, FR, ES, PT)",
+            "runner_backend": "ollama_llama_cpp_q4_k_m",
+            "reproduction_command": "python -m microllm.pareto_benchmark --all-engines",
+        },
     },
     "distilbert-base-uncased": {
         "candidate_key": "distilbert-base-uncased",
@@ -169,8 +179,77 @@ EXTERNAL_BASELINES_REFERENCE: dict[str, dict[str, Any]] = {
         "order_flip_rate": 0.00,
         "compute_utilization_pct": 100.0,
         "source": "Hugging Face ONNX CPU Benchmark",
+        "provenance": {
+            "is_live_measured": False,
+            "measurement_type": "offline_reference_snapshot",
+            "measured_on_utc": "2026-04-01T00:00:00Z",
+            "dataset": "Quadrilingual Support Routing Probes (EN, FR, ES, PT)",
+            "runner_backend": "huggingface_onnx_cpu",
+            "reproduction_command": "python -m microllm.pareto_benchmark --all-engines",
+        },
     },
 }
+
+ExternalBaselineHook = Callable[[list[dict[str, Any]]], dict[str, Any]]
+_EXTERNAL_BASELINE_HOOKS: dict[str, ExternalBaselineHook] = {}
+
+
+def register_external_baseline_hook(name: str, hook: ExternalBaselineHook) -> None:
+    """Register a named callable hook to evaluate an external baseline dynamically."""
+    clean_name = str(name).strip()
+    if not clean_name:
+        raise ValueError("External baseline hook name must be a non-empty string.")
+    if not callable(hook):
+        raise ValueError(f"External baseline hook '{clean_name}' must be callable.")
+    _EXTERNAL_BASELINE_HOOKS[clean_name] = hook
+
+
+def clear_external_baseline_hooks() -> None:
+    """Remove all registered external baseline evaluation hooks."""
+    _EXTERNAL_BASELINE_HOOKS.clear()
+
+
+def get_external_baseline_hooks() -> dict[str, ExternalBaselineHook]:
+    """Return a shallow copy of registered external baseline evaluation hooks."""
+    return dict(_EXTERNAL_BASELINE_HOOKS)
+
+
+def evaluate_external_baselines(
+    items: list[dict[str, Any]] | None = None,
+    *,
+    live_hooks: Mapping[str, ExternalBaselineHook] | None = None,
+    include_reference_fallback: bool = True,
+) -> dict[str, dict[str, Any]]:
+    """Evaluate external baselines via registered/provided hooks, falling back to reference snapshots."""
+    eval_items = list(items) if items is not None else list(DEFAULT_MULTILINGUAL_PROBE_TICKETS)
+    merged_hooks: dict[str, ExternalBaselineHook] = dict(_EXTERNAL_BASELINE_HOOKS)
+    if live_hooks:
+        for hook_name, hook_fn in live_hooks.items():
+            clean_name = str(hook_name).strip()
+            if not clean_name:
+                raise ValueError("External baseline hook name must be a non-empty string.")
+            if not callable(hook_fn):
+                raise ValueError(f"External baseline hook '{clean_name}' must be callable.")
+            merged_hooks[clean_name] = hook_fn
+
+    results: dict[str, dict[str, Any]] = (
+        copy.deepcopy(EXTERNAL_BASELINES_REFERENCE) if include_reference_fallback else {}
+    )
+    now_utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    for name, hook_fn in merged_hooks.items():
+        raw_out = dict(hook_fn(eval_items))
+        raw_out.setdefault("candidate_key", name)
+        raw_out.setdefault("model_name", name)
+        prov = dict(raw_out.get("provenance") or {})
+        prov.setdefault("measurement_type", "live_hook_execution")
+        prov.setdefault("measured_on_utc", now_utc)
+        prov.setdefault("dataset", f"Custom Evaluation Items ({len(eval_items)} items)")
+        prov.setdefault("runner_backend", "custom_external_hook")
+        prov.setdefault("reproduction_command", "python -m microllm.pareto_benchmark --all-engines")
+        prov["is_live_measured"] = True
+        raw_out["provenance"] = prov
+        results[name] = raw_out
+    return results
 
 PARAM_M_LOOKUP: dict[str, float] = {
     "fast-cpu-int8": 22.0,
@@ -184,6 +263,9 @@ PARAM_M_LOOKUP: dict[str, float] = {
 
 def build_comparative_telemetry_report(
     all_engines_report: dict[str, Any],
+    *,
+    external_baselines: Mapping[str, Mapping[str, Any]] | None = None,
+    external_baseline_hooks: Mapping[str, ExternalBaselineHook] | None = None,
 ) -> dict[str, Any]:
     """Transform multi-engine benchmark results into standardized comparative telemetry."""
     candidates_dict: dict[str, dict[str, Any]] = {}
@@ -229,7 +311,24 @@ def build_comparative_telemetry_report(
             "speedup_vs_tier3": float(p.get("speedup_vs_tier3", 1.0)),
         }
 
-    env = all_engines_report.get("host_environment", {})
+    env = all_engines_report.get("host_environment") or collect_host_environment()
+    if external_baselines is not None:
+        ext_refs: dict[str, dict[str, Any]] = {
+            str(k): copy.deepcopy(dict(v)) for k, v in external_baselines.items()
+        }
+    elif external_baseline_hooks or _EXTERNAL_BASELINE_HOOKS:
+        ext_refs = evaluate_external_baselines(
+            live_hooks=external_baseline_hooks,
+            include_reference_fallback=True,
+        )
+    else:
+        ext_refs = copy.deepcopy(EXTERNAL_BASELINES_REFERENCE)
+
+    ext_provenance: dict[str, dict[str, Any]] = {
+        k: dict(v.get("provenance") or {"is_live_measured": False})
+        for k, v in ext_refs.items()
+    }
+
     return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "benchmark_suite": "MicroLLM LLM Engines Comparative Benchmark Suite",
@@ -238,12 +337,12 @@ def build_comparative_telemetry_report(
             "timestamp_utc", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         ),
         "host_environment": {
-            "platform": str(env.get("platform", platform.platform())),
-            "cpu_architecture": str(env.get("cpu_architecture", platform.machine())),
-            "processor": str(platform.processor() or "AMD/Intel CPU"),
-            "cpu_count_logical": int(os.cpu_count() or 1),
-            "python_version": str(env.get("python_version", platform.python_version())),
-            "compute_device": "CPU Only (0% GPU / 0% NPU)",
+            "platform": str(env.get("platform", "")),
+            "cpu_architecture": str(env.get("cpu_architecture", env.get("machine", ""))),
+            "processor": str(env.get("processor", "AMD/Intel CPU")),
+            "cpu_count_logical": int(env.get("cpu_count_logical", 1)),
+            "python_version": str(env.get("python_version", "")),
+            "compute_device": str(env.get("compute_device", "CPU Only (0% GPU / 0% NPU)")),
         },
         "benchmark_parameters": {
             "total_evaluated_items": int(all_engines_report.get("total_items", 48)),
@@ -254,78 +353,13 @@ def build_comparative_telemetry_report(
         "summary_findings": dict(all_engines_report.get("summary_findings", {})),
         "candidates": candidates_dict,
         "models": candidates_dict,  # Dual-alias for backwards compatibility
-        "external_baselines_reference": EXTERNAL_BASELINES_REFERENCE,
+        "external_baselines_reference": ext_refs,
+        "external_baselines_provenance": ext_provenance,
         "sequence_length_scaling": dict(all_engines_report.get("sequence_length_scaling", {})),
     }
 
 
-def get_process_memory_mb() -> float:
-    """Retrieve current process RSS memory in megabytes."""
-    try:
-        import psutil
-        proc = psutil.Process(os.getpid())
-        val = round(float(proc.memory_info().rss) / (1024.0 * 1024.0), 2)
-        if val > 0.0:
-            return val
-    except Exception:
-        pass
-    if sys.platform == "win32":
-        try:
-            import ctypes
-            from ctypes import wintypes
-
-            class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
-                _fields_ = [
-                    ("cb", wintypes.DWORD),
-                    ("PageFaultCount", wintypes.DWORD),
-                    ("PeakWorkingSetSize", ctypes.c_size_t),
-                    ("WorkingSetSize", ctypes.c_size_t),
-                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
-                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
-                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-                    ("PagefileUsage", ctypes.c_size_t),
-                    ("PeakPagefileUsage", ctypes.c_size_t),
-                ]
-
-            psapi = ctypes.WinDLL("psapi")
-            kernel32 = ctypes.WinDLL("kernel32")
-            psapi.GetProcessMemoryInfo.argtypes = [
-                wintypes.HANDLE,
-                ctypes.POINTER(PROCESS_MEMORY_COUNTERS),
-                wintypes.DWORD,
-            ]
-            psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
-            counters = PROCESS_MEMORY_COUNTERS()
-            counters.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS)
-            if psapi.GetProcessMemoryInfo(kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb):
-                val = round(float(counters.WorkingSetSize) / (1024.0 * 1024.0), 2)
-                if val > 0.0:
-                    return val
-        except Exception:
-            pass
-    else:
-        try:
-            import resource
-
-            rusage = resource.getrusage(resource.RUSAGE_SELF)
-            val = (
-                round(float(rusage.ru_maxrss) / (1024.0 * 1024.0), 2)
-                if sys.platform == "darwin"
-                else round(float(rusage.ru_maxrss) / 1024.0, 2)
-            )
-            if val > 0.0:
-                return val
-        except Exception:
-            pass
-    try:
-        import tracemalloc
-        if not tracemalloc.is_tracing():
-            tracemalloc.start()
-        _cur, peak = tracemalloc.get_traced_memory()
-        return round(float(peak) / (1024.0 * 1024.0), 2)
-    except Exception:
-        return 0.0
+get_process_memory_mb = measure_process_rss_mb
 
 
 @dataclass
@@ -487,22 +521,20 @@ def evaluate_pareto_candidate(
 
     succ_confs = [r["confidence"] for r in item_results if r["is_success"]]
     fail_confs = [r["confidence"] for r in item_results if not r["is_success"]]
-    mean_succ = float(np.mean(succ_confs)) if succ_confs else 1.0
-    mean_fail = float(np.mean(fail_confs)) if fail_confs else 0.0
+    mean_succ = (sum(succ_confs) / float(len(succ_confs))) if succ_confs else 1.0
+    mean_fail = (sum(fail_confs) / float(len(fail_confs))) if fail_confs else 0.0
     conf_gap = round(mean_succ - mean_fail, 4)
 
     # Latency percentiles with defensive fallback
-    if latencies:
-        p50 = round(float(np.percentile(latencies, 50)), 3)
-        p90 = round(float(np.percentile(latencies, 90)), 3)
-        p95 = round(float(np.percentile(latencies, 95)), 3)
-        p99 = round(float(np.percentile(latencies, 99)), 3)
-        mean_lat = round(float(np.mean(latencies)), 3)
-        min_lat = round(float(np.min(latencies)), 3)
-        max_lat = round(float(np.max(latencies)), 3)
-    else:
-        p50 = p90 = p95 = p99 = mean_lat = min_lat = max_lat = 0.0
-    throughput = round(total / wall_sec, 2)
+    lat_stats = compute_latency_percentiles(latencies, decimals=3)
+    p50 = lat_stats["p50_ms"]
+    p90 = lat_stats["p90_ms"]
+    p95 = lat_stats["p95_ms"]
+    p99 = lat_stats["p99_ms"]
+    mean_lat = lat_stats["mean_ms"]
+    min_lat = lat_stats["min_ms"]
+    max_lat = lat_stats["max_ms"]
+    throughput = compute_throughput_qps(total, wall_sec * 1000.0, decimals=2)
 
     esc_rate = round(cascaded_count / float(total), 4) if total else 0.0
     direct_rate = round(fast_direct_count / float(total), 4) if total else 1.0
@@ -614,9 +646,10 @@ def run_sequence_length_scaling_benchmark(
             rss_end = get_process_memory_mb()
 
             if latencies:
-                p50 = round(float(np.percentile(latencies, 50)), 3)
-                mean_lat = round(float(np.mean(latencies)), 3)
-                qps = round(1000.0 / max(p50, 1e-4), 1)
+                lat_stats = compute_latency_percentiles(latencies, decimals=3)
+                p50 = lat_stats["p50_ms"]
+                mean_lat = lat_stats["mean_ms"]
+                qps = compute_throughput_qps(1, max(p50, 1e-4), decimals=1)
                 tok_s = round(qps * length, 1)
             else:
                 p50 = 0.0
@@ -759,12 +792,7 @@ def run_pareto_benchmark(
     report = {
         "benchmark_suite": "MicroLLM-Pareto-Benchmark (IDEA-048)",
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "host_environment": {
-            "platform": platform.platform(),
-            "python_version": platform.python_version(),
-            "cpu_architecture": platform.machine(),
-            "hostname": socket.gethostname(),
-        },
+        "host_environment": collect_host_environment(),
         "total_items": len(eval_items),
         "total_elapsed_sec": total_elapsed_sec,
         "selective_threshold_tau": tau,
@@ -788,8 +816,7 @@ def run_pareto_benchmark(
             if output_path
             else Path(__file__).resolve().parents[2] / "benchmarks" / "pareto_benchmark_results.json"
         )
-        out_file.parent.mkdir(parents=True, exist_ok=True)
-        out_file.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        atomic_write_json(out_file, report, indent=2)
         report["artifact_path"] = str(out_file)
 
         # Multi-engine and comparative telemetry artifacts
@@ -811,14 +838,14 @@ def run_pareto_benchmark(
                 iterations_per_length=iterations_per_length,
             )
 
-        all_engines_file.write_text(json.dumps(all_eng_report, indent=2), encoding="utf-8")
+        atomic_write_json(all_engines_file, all_eng_report, indent=2)
         comparative_telemetry = build_comparative_telemetry_report(all_eng_report)
-        comparative_file.write_text(json.dumps(comparative_telemetry, indent=2), encoding="utf-8")
+        atomic_write_json(comparative_file, comparative_telemetry, indent=2)
 
         # When out_file is all_engines_benchmark_results.json, also update pareto_benchmark_results.json
         pareto_file = out_file.parent / "pareto_benchmark_results.json"
         if out_file.resolve() != pareto_file.resolve():
-            pareto_file.write_text(json.dumps(report, indent=2), encoding="utf-8")
+            atomic_write_json(pareto_file, report, indent=2)
 
     return report
 

@@ -13,11 +13,8 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import os
-import platform
-import socket
 import time
-from collections.abc import Generator, Mapping
+from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,6 +23,12 @@ from typing import Any
 import numpy as np
 
 from microllm.backends.cascade import create_multilingual_backend
+from microllm.benchmark_telemetry import (
+    collect_host_environment,
+    compute_latency_percentiles,
+    compute_throughput_qps,
+)
+from microllm.guardrail_engine import atomic_write_json
 
 # ---------------------------------------------------------------------------
 # Canonical Quadrilingual Benchmark Probe Catalog (Fallback Fixture)
@@ -134,6 +137,7 @@ def load_multilingual_corpus(corpus_path: str | Path | None = None) -> list[dict
             return rows
 
     # Fallback catalog
+    # shortcut: fallback to 48 curated quadrilingual probe tickets when corpus JSONL file is absent (APP-013 / APP-015) | ceiling: domain-scoped support probes rather than full multilingual web corpora | upgrade: supply corpus_path or scale to translated multilingual public splits (IDEA-042)
     fallback_rows: list[dict[str, Any]] = []
     for item in DEFAULT_MULTILINGUAL_PROBE_TICKETS:
         row = dict(item)
@@ -214,15 +218,16 @@ def compute_metric_slice(
 
     # Latencies
     lats = [float(r["latency_ms"]) for r in results]
-    p50 = round(float(np.percentile(lats, 50)), 3) if lats else 0.0
-    p90 = round(float(np.percentile(lats, 90)), 3) if lats else 0.0
-    p95 = round(float(np.percentile(lats, 95)), 3) if lats else 0.0
-    p99 = round(float(np.percentile(lats, 99)), 3) if lats else 0.0
-    mean_lat = round(float(np.mean(lats)), 3) if lats else 0.0
-    min_lat = round(float(np.min(lats)), 3) if lats else 0.0
-    max_lat = round(float(np.max(lats)), 3) if lats else 0.0
+    lat_stats = compute_latency_percentiles(lats, decimals=3)
+    p50 = lat_stats["p50_ms"]
+    p90 = lat_stats["p90_ms"]
+    p95 = lat_stats["p95_ms"]
+    p99 = lat_stats["p99_ms"]
+    mean_lat = lat_stats["mean_ms"]
+    min_lat = lat_stats["min_ms"]
+    max_lat = lat_stats["max_ms"]
 
-    throughput = round((total / (wall_clock_ms / 1000.0)), 1) if wall_clock_ms > 0 else 0.0
+    throughput = compute_throughput_qps(total, wall_clock_ms, decimals=1)
 
     # Cascade Telemetry
     cascade_count = sum(1 for r in results if r.get("cascade_triggered", False))
@@ -461,20 +466,13 @@ class MultilingualBenchmarkRunner:
         }
 
         total_evaluated = len(filtered_tickets) * len(configs_to_run)
+        env_info = collect_host_environment()
+        env_info["offline_socket_isolation"] = cfg.enforce_offline
         report: dict[str, Any] = {
             "benchmark_suite": "MicroLLM Multilingual Strategy & Evaluation Benchmark Suite",
             "version": "1.0.0",
             "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "environment": {
-                "platform": platform.platform(),
-                "system": platform.system(),
-                "processor": platform.processor() or "AMD/Intel CPU",
-                "cpu_count_logical": os.cpu_count() or 1,
-                "python_version": platform.python_version(),
-                "numpy_version": np.__version__,
-                "compute_device": "CPU Only (0% GPU / 0% NPU)",
-                "offline_socket_isolation": cfg.enforce_offline,
-            },
+            "environment": env_info,
             "dataset_info": {
                 "source": str(cfg.corpus_path) if cfg.corpus_path else "benchmarks/microllm_multilingual_corpus.jsonl",
                 "languages": target_langs,
@@ -502,8 +500,7 @@ class MultilingualBenchmarkRunner:
                 / "benchmarks"
                 / "multilingual_benchmarks_results.json"
             )
-            out_file.parent.mkdir(parents=True, exist_ok=True)
-            out_file.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+            atomic_write_json(out_file, report, indent=2)
 
         return report
 

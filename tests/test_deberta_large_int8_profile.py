@@ -11,7 +11,6 @@ Validates:
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 import pytest
 
@@ -74,8 +73,10 @@ def test_resolve_nli_entailment_idx() -> None:
     # RoBERTa / BART MNLI resolve to 2
     assert resolve_nli_entailment_idx(tokenizer_name="roberta-large-mnli") == 2
     assert resolve_nli_entailment_idx(tokenizer_name="facebook/bart-large-mnli") == 2
-    # Fallback default returns -1
-    assert resolve_nli_entailment_idx(tokenizer_name="unknown-model/custom-nli") == -1
+    # Strict default raises ValueError; legacy fallback with strict=False returns -1
+    with pytest.raises(ValueError):
+        resolve_nli_entailment_idx(tokenizer_name="unknown-model/custom-nli")
+    assert resolve_nli_entailment_idx(tokenizer_name="unknown-model/custom-nli", strict=False) == -1
 
 
 def test_official_hf_models_regression_guard() -> None:
@@ -86,8 +87,17 @@ def test_official_hf_models_regression_guard() -> None:
 
 
 def test_pull_profile_offline_bundle_generation(tmp_path: Path) -> None:
-    """Verify pull_profile creates a valid offline bundle without downloading remote weights."""
-    manifest = pull_profile("deberta-large-int8", cache_dir=tmp_path, download_weights=False)
+    """Verify pull_profile enforces strict default and creates offline bundle when allow_synthetic_weights=True."""
+    strict_manifest = pull_profile("deberta-large-int8", cache_dir=tmp_path / "strict", download_weights=False)
+    assert strict_manifest["installed"] is False
+    assert not (Path(strict_manifest["local_dir"]) / "model_quantized_int8.npz").exists()
+
+    manifest = pull_profile(
+        "deberta-large-int8",
+        cache_dir=tmp_path,
+        download_weights=False,
+        allow_synthetic_weights=True,
+    )
     assert isinstance(manifest, dict)
     assert manifest["installed"] is True
     assert manifest["profile"] == "deberta-large-int8"
@@ -103,7 +113,12 @@ def test_pull_profile_offline_bundle_generation(tmp_path: Path) -> None:
 
 def test_load_profile_scorer_offline(tmp_path: Path) -> None:
     """Verify load_profile_scorer returns a deterministic offline scoring callable."""
-    pull_profile("deberta-large-int8", cache_dir=tmp_path, download_weights=False)
+    pull_profile(
+        "deberta-large-int8",
+        cache_dir=tmp_path,
+        download_weights=False,
+        allow_synthetic_weights=True,
+    )
     scorer = load_profile_scorer("deberta-large-int8", cache_dir=tmp_path)
     assert callable(scorer)
 

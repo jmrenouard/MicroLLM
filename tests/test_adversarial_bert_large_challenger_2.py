@@ -26,7 +26,6 @@ from microllm.backends.base import (
 )
 from microllm.hf_publishing import guard_sockets
 from microllm.registry import (
-    MODEL_PROFILES,
     PROFILE_ALIASES,
     load_profile_scorer,
     pull_profile,
@@ -71,10 +70,20 @@ def test_adversarial_bert_large_all_aliases_registered() -> None:
 
 
 def test_adversarial_pull_profile_via_all_aliases(tmp_path: Path) -> None:
-    """Challenge: Verify pull_profile succeeds for each required alias."""
+    """Challenge: Verify pull_profile enforces strict default and installs synthetic bundle when opted in for each alias."""
     for alias in REQUIRED_BERT_LARGE_ALIASES:
+        strict_subdir = tmp_path / f"strict_{alias}"
+        strict_manifest = pull_profile(alias, cache_dir=strict_subdir, download_weights=False)
+        assert strict_manifest["installed"] is False
+        assert not (strict_subdir / "bert-large-int8" / "model_quantized_int8.npz").exists()
+
         cache_subdir = tmp_path / f"cache_{alias}"
-        manifest = pull_profile(alias, cache_dir=cache_subdir, download_weights=False)
+        manifest = pull_profile(
+            alias,
+            cache_dir=cache_subdir,
+            download_weights=False,
+            allow_synthetic_weights=True,
+        )
         assert manifest["profile"] == "bert-large-int8", (
             f"Alias '{alias}' resolved to unexpected profile '{manifest.get('profile')}'"
         )
@@ -125,7 +134,7 @@ def test_adversarial_dynamic_entailment_moritz_laurer() -> None:
 
 
 def test_adversarial_dynamic_entailment_unrecognized_models() -> None:
-    """Challenge: Unrecognized models must fall back to -1 without false-positive collision."""
+    """Challenge: Unrecognized models raise ValueError in strict mode and return -1 when strict=False."""
     unrecognized_models = [
         "random-vendor/custom-nli-head",
         "custom_vendor/bert_custom",
@@ -136,7 +145,9 @@ def test_adversarial_dynamic_entailment_unrecognized_models() -> None:
         None,
     ]
     for model_name in unrecognized_models:
-        idx = resolve_nli_entailment_idx(tokenizer_name=model_name)
+        with pytest.raises(ValueError):
+            resolve_nli_entailment_idx(tokenizer_name=model_name)
+        idx = resolve_nli_entailment_idx(tokenizer_name=model_name, strict=False)
         assert idx == -1, f"Model '{model_name}' expected index -1, got {idx}"
 
 
@@ -181,7 +192,12 @@ def test_adversarial_dynamic_entailment_negative_prefix_filtering() -> None:
 
 def test_adversarial_pull_profile_seed_506_mathematical_determinism(tmp_path: Path) -> None:
     """Challenge: Verify pull_profile generates exact seed 506 projection weights."""
-    manifest = pull_profile("bert-large-int8", cache_dir=tmp_path, download_weights=False)
+    manifest = pull_profile(
+        "bert-large-int8",
+        cache_dir=tmp_path,
+        download_weights=False,
+        allow_synthetic_weights=True,
+    )
     assert manifest["profile"] == "bert-large-int8"
     assert manifest["installed"] is True
     assert manifest["entailment_idx"] == 2
@@ -208,7 +224,12 @@ def test_adversarial_pull_profile_seed_506_mathematical_determinism(tmp_path: Pa
 
 def test_adversarial_pull_profile_sha256_manifest_and_tamper_detection(tmp_path: Path) -> None:
     """Challenge: SHA-256 digest in manifest must match actual bundle and detect tampering."""
-    manifest = pull_profile("bert-large-int8", cache_dir=tmp_path, download_weights=False)
+    manifest = pull_profile(
+        "bert-large-int8",
+        cache_dir=tmp_path,
+        download_weights=False,
+        allow_synthetic_weights=True,
+    )
     npz_path = Path(manifest["quantized_bundle"])
 
     actual_sha = hashlib.sha256(npz_path.read_bytes()).hexdigest()
@@ -238,7 +259,12 @@ def test_adversarial_pull_profile_sha256_manifest_and_tamper_detection(tmp_path:
 def test_adversarial_offline_socket_isolation(tmp_path: Path) -> None:
     """Challenge: 100% offline workflow executes with zero socket calls under guard_sockets()."""
     with guard_sockets():
-        manifest = pull_profile("bert-large-int8", cache_dir=tmp_path, download_weights=False)
+        manifest = pull_profile(
+            "bert-large-int8",
+            cache_dir=tmp_path,
+            download_weights=False,
+            allow_synthetic_weights=True,
+        )
         assert manifest["installed"] is True
 
         v = verify_profile("bert-large-int8", cache_dir=tmp_path)

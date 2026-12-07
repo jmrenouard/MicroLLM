@@ -1,171 +1,309 @@
 """MicroLLM: Fast, calibrated yes/no, choice, and safety decisions for AI agents on CPU — without calling an LLM."""
 
-from microllm.backends.base import (
-    VerdictMQMultiQuestionCache,
-    create_hf_zero_shot_scorer,
-    create_hybrid_fast_path_scorer,
-    create_onnx_nli_scorer,
-    detect_evidence_competition_hijack,
-    explain_counterfactual,
-    explain_state_tokens,
-)
-from microllm.backends.cascade import (
-    DualGearCascadeBackend,
-    compute_adaptive_alpha,
-    evaluate_voc_gate_regime,
-    fuse_distributions,
-)
-from microllm.backends.fast_encoder import FastEncoderBackend, format_nli_hypothesis
-from microllm.backends.prefill_llm import (
-    AnyJevPrefillBackend,
-    OnlinePriorTracker,
-    compute_dynamic_tau,
-    create_llamacpp_slot_scorer,
-    create_openai_logprobs_slot_scorer,
-    l0_circular_rotation_readout,
-)
-from microllm.calibration import (
-    PerKTemperatureScaler,
-    SplitConformalCalibrator,
-    VectorScalingCalibrator,
-    brier_score,
-    clopper_pearson_threshold,
-    expected_calibration_error,
-    tune_cascade_pareto,
-)
-from microllm.client import (
-    AsyncMicroJevClient,
-    Choice,
-    MicroJevClient,
-    Multi,
-    Noul,
-    Score,
-    system_one_router,
-)
-from microllm.confidence import (
-    choice_confidence,
-    earth_movers_distance_1d,
-    multi_confidence,
-    score_confidence,
-    score_expectation,
-    unimodal_ordinal_smooth,
-)
-from microllm.mcp_server import (
-    MCP_TOOLS_SPEC,
-    MicroLLMMCPServer,
-    run_mcp_stdio_server,
-)
-from microllm.papers import (
-    ACADEMIC_PAPERS_CATALOG,
-    LITERATURE_PILLARS,
-    download_academic_papers,
-    format_papers_markdown,
-    get_academic_paper,
-    get_literature_taxonomy,
-    list_academic_papers,
-    verify_downloaded_pdfs,
-)
-from microllm.registry import (
-    MODEL_PROFILES,
-    OFFICIAL_MICROLLM_HF_MODELS,
-    PROFILE_ALIASES,
-    build_hf_dataset_card,
-    build_hf_model_card,
-    build_hf_space_card,
-    dequantize_matrix_int8,
-    list_profiles,
-    load_profile_scorer,
-    pull_profile,
-    quantize_matrix_int8,
-    resolve_markdown_links_for_hf,
-    resolve_nli_entailment_idx,
-    sync_readme_to_huggingface_hub,
-    verify_profile,
-)
-from microllm.rlcd import (
-    RLCDConfig,
-    RLCDDecisionHeadTrainer,
-    RLCDReplayBuffer,
-    shifted_brier_reward,
-    verify_tabular_rlcd_unbiased_gradient,
-)
-from microllm.research_challenge import (
-    HYPOTHESIS_REGISTRY,
-    PolicyAwareCalibrator,
-    brier_decomposition,
-    clopper_pearson_split_certificate,
-    compute_aurc_and_cov_at_risk,
-    rlcd2_proper_integral_score,
-    run_all_hypothesis_validations,
-    value_of_computation_gate,
-)
-from microllm.dataset_adapters import (
-    ALL_12_HF_JEV_MODEL_DATASETS,
-    ALL_16_EXTERNAL_DATASETS,
-    ALL_28_EXTERNAL_DATASETS,
-    HF_JEV_ECOSYSTEM_MODELS_CATALOG,
-    build_external_datasets_corpus,
-    build_hf_jev_models_corpus,
-    fetch_huggingface_rows,
-    get_adapter_for_dataset,
-    list_hf_jev_ecosystem_models,
-    load_web_dataset_fixture,
-)
-from microllm.benchmark_runner import (
-    ALL_BENCHMARK_SUITE_IDS,
-    ALL_BENCHMARK_SUITES_SPEC,
-    FAST_BENCHMARK_SUITE_IDS,
-    collect_system_environment,
-    format_master_benchmark_markdown,
-    run_all_benchmark_suites,
-)
-from microllm.pareto_benchmark import (
-    format_pareto_benchmark_markdown,
-    run_pareto_benchmark,
-)
-from microllm.web_benchmark_suite import (
-    evaluate_web_dataset,
-    format_hf_jev_models_benchmarks_markdown,
-    format_web_benchmarks_markdown,
-    run_all_web_benchmarks,
-    run_hf_jev_model_benchmarks,
-)
-from microllm.gradio_app import (
-    CONSUMER_TYPE_EXAMPLES,
-    DATASET_BENCHMARK_PRESETS,
-    STUDIO_DOMAIN_PRESETS,
-    create_gradio_demo,
-    evaluate_consumer_choice,
-    evaluate_consumer_multi,
-    evaluate_consumer_score,
-    evaluate_consumer_yes_no,
-    evaluate_studio_multi_mode,
-)
-from microllm.guard import (
-    GATEKEEPER_SCHEMA_VERSION,
-    GatekeeperDecision,
-    GatekeeperRequest,
-    GuardConfig,
-    MicroLLMGuard,
-    evaluate_tool_call,
-    load_gatekeeper_contract,
-)
-from microllm.guard_benchmark import (
-    SYSTEM2_LLM_JUDGE_BASELINES,
-    evaluate_guard_profile,
-    evaluate_live_llm_judge,
-    format_guard_benchmark_markdown,
-    load_guard_benchmark_corpus,
-    run_guard_vs_judge_benchmark,
-)
-from microllm.server import (
-    create_app,
-    evaluate_calibration_in_process,
-    evaluate_guardrail_in_process,
-    run_rlcd_experiment_in_process,
-)
+from __future__ import annotations
+
+import importlib
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from microllm.backends.base import (
+        VerdictMQMultiQuestionCache,
+        create_hf_zero_shot_scorer,
+        create_hybrid_fast_path_scorer,
+        create_onnx_nli_scorer,
+        detect_evidence_competition_hijack,
+        explain_counterfactual,
+        explain_state_tokens,
+    )
+    from microllm.backends.cascade import (
+        DualGearCascadeBackend,
+        compute_adaptive_alpha,
+        evaluate_voc_gate_regime,
+        fuse_distributions,
+    )
+    from microllm.backends.fast_encoder import FastEncoderBackend, format_nli_hypothesis
+    from microllm.backends.prefill_llm import (
+        AnyJevPrefillBackend,
+        OnlinePriorTracker,
+        compute_dynamic_tau,
+        create_llamacpp_slot_scorer,
+        create_openai_logprobs_slot_scorer,
+        l0_circular_rotation_readout,
+    )
+    from microllm.benchmark_runner import (
+        ALL_BENCHMARK_SUITE_IDS,
+        ALL_BENCHMARK_SUITES_SPEC,
+        FAST_BENCHMARK_SUITE_IDS,
+        collect_system_environment,
+        format_master_benchmark_markdown,
+        run_all_benchmark_suites,
+    )
+    from microllm.calibration import (
+        PerKTemperatureScaler,
+        SplitConformalCalibrator,
+        VectorScalingCalibrator,
+        brier_score,
+        clopper_pearson_threshold,
+        expected_calibration_error,
+        tune_cascade_pareto,
+    )
+    from microllm.client import (
+        AsyncMicroJevClient,
+        Choice,
+        MicroJevClient,
+        Multi,
+        Noul,
+        Score,
+        system_one_router,
+    )
+    from microllm.confidence import (
+        choice_confidence,
+        earth_movers_distance_1d,
+        multi_confidence,
+        score_confidence,
+        score_expectation,
+        unimodal_ordinal_smooth,
+    )
+    from microllm.dataset_adapters import (
+        ALL_12_HF_JEV_MODEL_DATASETS,
+        ALL_16_EXTERNAL_DATASETS,
+        ALL_28_EXTERNAL_DATASETS,
+        HF_JEV_ECOSYSTEM_MODELS_CATALOG,
+        build_external_datasets_corpus,
+        build_hf_jev_models_corpus,
+        fetch_huggingface_rows,
+        get_adapter_for_dataset,
+        list_hf_jev_ecosystem_models,
+        load_web_dataset_fixture,
+    )
+    from microllm.gradio_app import (
+        CONSUMER_TYPE_EXAMPLES,
+        DATASET_BENCHMARK_PRESETS,
+        STUDIO_DOMAIN_PRESETS,
+        create_gradio_demo,
+        evaluate_consumer_choice,
+        evaluate_consumer_multi,
+        evaluate_consumer_score,
+        evaluate_consumer_yes_no,
+        evaluate_studio_multi_mode,
+    )
+    from microllm.guard import (
+        GATEKEEPER_SCHEMA_VERSION,
+        GatekeeperDecision,
+        GatekeeperRequest,
+        GuardConfig,
+        MicroLLMGuard,
+        evaluate_tool_call,
+        load_gatekeeper_contract,
+    )
+    from microllm.guard_benchmark import (
+        SYSTEM2_LLM_JUDGE_BASELINES,
+        evaluate_guard_profile,
+        evaluate_live_llm_judge,
+        format_guard_benchmark_markdown,
+        load_guard_benchmark_corpus,
+        run_guard_vs_judge_benchmark,
+    )
+    from microllm.guardrail_engine import (
+        evaluate_calibration_in_process,
+        evaluate_guardrail_in_process,
+    )
+    from microllm.mcp_server import (
+        MCP_TOOLS_SPEC,
+        MicroLLMMCPServer,
+        run_mcp_stdio_server,
+    )
+    from microllm.papers import (
+        ACADEMIC_PAPERS_CATALOG,
+        LITERATURE_PILLARS,
+        download_academic_papers,
+        format_papers_markdown,
+        get_academic_paper,
+        get_literature_taxonomy,
+        list_academic_papers,
+        verify_downloaded_pdfs,
+    )
+    from microllm.pareto_benchmark import (
+        format_pareto_benchmark_markdown,
+        run_pareto_benchmark,
+    )
+    from microllm.registry import (
+        MODEL_PROFILES,
+        OFFICIAL_MICROLLM_HF_MODELS,
+        PROFILE_ALIASES,
+        build_hf_dataset_card,
+        build_hf_model_card,
+        build_hf_space_card,
+        dequantize_matrix_int8,
+        list_profiles,
+        load_profile_scorer,
+        pull_profile,
+        quantize_matrix_int8,
+        resolve_markdown_links_for_hf,
+        resolve_nli_entailment_idx,
+        sync_readme_to_huggingface_hub,
+        verify_profile,
+    )
+    from microllm.research_challenge import (
+        HYPOTHESIS_REGISTRY,
+        PolicyAwareCalibrator,
+        brier_decomposition,
+        clopper_pearson_split_certificate,
+        compute_aurc_and_cov_at_risk,
+        rlcd2_proper_integral_score,
+        run_all_hypothesis_validations,
+        value_of_computation_gate,
+    )
+    from microllm.rlcd import (
+        RLCDConfig,
+        RLCDDecisionHeadTrainer,
+        RLCDReplayBuffer,
+        shifted_brier_reward,
+        verify_tabular_rlcd_unbiased_gradient,
+    )
+    from microllm.server import (
+        create_app,
+        run_rlcd_experiment_in_process,
+    )
+    from microllm.web_benchmark_suite import (
+        evaluate_web_dataset,
+        format_hf_jev_models_benchmarks_markdown,
+        format_web_benchmarks_markdown,
+        run_all_web_benchmarks,
+        run_hf_jev_model_benchmarks,
+    )
 
 __version__ = "0.4.1"
+
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "ACADEMIC_PAPERS_CATALOG": ("microllm.papers", "ACADEMIC_PAPERS_CATALOG"),
+    "ALL_12_HF_JEV_MODEL_DATASETS": ("microllm.dataset_adapters", "ALL_12_HF_JEV_MODEL_DATASETS"),
+    "ALL_16_EXTERNAL_DATASETS": ("microllm.dataset_adapters", "ALL_16_EXTERNAL_DATASETS"),
+    "ALL_28_EXTERNAL_DATASETS": ("microllm.dataset_adapters", "ALL_28_EXTERNAL_DATASETS"),
+    "ALL_BENCHMARK_SUITE_IDS": ("microllm.benchmark_runner", "ALL_BENCHMARK_SUITE_IDS"),
+    "ALL_BENCHMARK_SUITES_SPEC": ("microllm.benchmark_runner", "ALL_BENCHMARK_SUITES_SPEC"),
+    "AnyJevPrefillBackend": ("microllm.backends.prefill_llm", "AnyJevPrefillBackend"),
+    "AsyncMicroJevClient": ("microllm.client", "AsyncMicroJevClient"),
+    "CONSUMER_TYPE_EXAMPLES": ("microllm.gradio_app", "CONSUMER_TYPE_EXAMPLES"),
+    "Choice": ("microllm.client", "Choice"),
+    "DATASET_BENCHMARK_PRESETS": ("microllm.gradio_app", "DATASET_BENCHMARK_PRESETS"),
+    "DualGearCascadeBackend": ("microllm.backends.cascade", "DualGearCascadeBackend"),
+    "FAST_BENCHMARK_SUITE_IDS": ("microllm.benchmark_runner", "FAST_BENCHMARK_SUITE_IDS"),
+    "FastEncoderBackend": ("microllm.backends.fast_encoder", "FastEncoderBackend"),
+    "GATEKEEPER_SCHEMA_VERSION": ("microllm.guard", "GATEKEEPER_SCHEMA_VERSION"),
+    "GatekeeperDecision": ("microllm.guard", "GatekeeperDecision"),
+    "GatekeeperRequest": ("microllm.guard", "GatekeeperRequest"),
+    "GuardConfig": ("microllm.guard", "GuardConfig"),
+    "HF_JEV_ECOSYSTEM_MODELS_CATALOG": ("microllm.dataset_adapters", "HF_JEV_ECOSYSTEM_MODELS_CATALOG"),
+    "HYPOTHESIS_REGISTRY": ("microllm.research_challenge", "HYPOTHESIS_REGISTRY"),
+    "LITERATURE_PILLARS": ("microllm.papers", "LITERATURE_PILLARS"),
+    "MCP_TOOLS_SPEC": ("microllm.mcp_server", "MCP_TOOLS_SPEC"),
+    "MODEL_PROFILES": ("microllm.registry", "MODEL_PROFILES"),
+    "MicroJevClient": ("microllm.client", "MicroJevClient"),
+    "MicroLLMGuard": ("microllm.guard", "MicroLLMGuard"),
+    "MicroLLMMCPServer": ("microllm.mcp_server", "MicroLLMMCPServer"),
+    "Multi": ("microllm.client", "Multi"),
+    "Noul": ("microllm.client", "Noul"),
+    "OFFICIAL_MICROLLM_HF_MODELS": ("microllm.registry", "OFFICIAL_MICROLLM_HF_MODELS"),
+    "OnlinePriorTracker": ("microllm.backends.prefill_llm", "OnlinePriorTracker"),
+    "PROFILE_ALIASES": ("microllm.registry", "PROFILE_ALIASES"),
+    "PerKTemperatureScaler": ("microllm.calibration", "PerKTemperatureScaler"),
+    "PolicyAwareCalibrator": ("microllm.research_challenge", "PolicyAwareCalibrator"),
+    "RLCDConfig": ("microllm.rlcd", "RLCDConfig"),
+    "RLCDDecisionHeadTrainer": ("microllm.rlcd", "RLCDDecisionHeadTrainer"),
+    "RLCDReplayBuffer": ("microllm.rlcd", "RLCDReplayBuffer"),
+    "STUDIO_DOMAIN_PRESETS": ("microllm.gradio_app", "STUDIO_DOMAIN_PRESETS"),
+    "SYSTEM2_LLM_JUDGE_BASELINES": ("microllm.guard_benchmark", "SYSTEM2_LLM_JUDGE_BASELINES"),
+    "Score": ("microllm.client", "Score"),
+    "SplitConformalCalibrator": ("microllm.calibration", "SplitConformalCalibrator"),
+    "VectorScalingCalibrator": ("microllm.calibration", "VectorScalingCalibrator"),
+    "VerdictMQMultiQuestionCache": ("microllm.backends.base", "VerdictMQMultiQuestionCache"),
+    "brier_decomposition": ("microllm.research_challenge", "brier_decomposition"),
+    "brier_score": ("microllm.calibration", "brier_score"),
+    "build_external_datasets_corpus": ("microllm.dataset_adapters", "build_external_datasets_corpus"),
+    "build_hf_dataset_card": ("microllm.registry", "build_hf_dataset_card"),
+    "build_hf_jev_models_corpus": ("microllm.dataset_adapters", "build_hf_jev_models_corpus"),
+    "build_hf_model_card": ("microllm.registry", "build_hf_model_card"),
+    "build_hf_space_card": ("microllm.registry", "build_hf_space_card"),
+    "choice_confidence": ("microllm.confidence", "choice_confidence"),
+    "clopper_pearson_split_certificate": ("microllm.research_challenge", "clopper_pearson_split_certificate"),
+    "clopper_pearson_threshold": ("microllm.calibration", "clopper_pearson_threshold"),
+    "collect_system_environment": ("microllm.benchmark_runner", "collect_system_environment"),
+    "compute_adaptive_alpha": ("microllm.backends.cascade", "compute_adaptive_alpha"),
+    "compute_aurc_and_cov_at_risk": ("microllm.research_challenge", "compute_aurc_and_cov_at_risk"),
+    "compute_dynamic_tau": ("microllm.backends.prefill_llm", "compute_dynamic_tau"),
+    "create_app": ("microllm.server", "create_app"),
+    "create_gradio_demo": ("microllm.gradio_app", "create_gradio_demo"),
+    "create_hf_zero_shot_scorer": ("microllm.backends.base", "create_hf_zero_shot_scorer"),
+    "create_hybrid_fast_path_scorer": ("microllm.backends.base", "create_hybrid_fast_path_scorer"),
+    "create_llamacpp_slot_scorer": ("microllm.backends.prefill_llm", "create_llamacpp_slot_scorer"),
+    "create_onnx_nli_scorer": ("microllm.backends.base", "create_onnx_nli_scorer"),
+    "create_openai_logprobs_slot_scorer": ("microllm.backends.prefill_llm", "create_openai_logprobs_slot_scorer"),
+    "dequantize_matrix_int8": ("microllm.registry", "dequantize_matrix_int8"),
+    "detect_evidence_competition_hijack": ("microllm.backends.base", "detect_evidence_competition_hijack"),
+    "download_academic_papers": ("microllm.papers", "download_academic_papers"),
+    "earth_movers_distance_1d": ("microllm.confidence", "earth_movers_distance_1d"),
+    "evaluate_calibration_in_process": ("microllm.guardrail_engine", "evaluate_calibration_in_process"),
+    "evaluate_consumer_choice": ("microllm.gradio_app", "evaluate_consumer_choice"),
+    "evaluate_consumer_multi": ("microllm.gradio_app", "evaluate_consumer_multi"),
+    "evaluate_consumer_score": ("microllm.gradio_app", "evaluate_consumer_score"),
+    "evaluate_consumer_yes_no": ("microllm.gradio_app", "evaluate_consumer_yes_no"),
+    "evaluate_guard_profile": ("microllm.guard_benchmark", "evaluate_guard_profile"),
+    "evaluate_guardrail_in_process": ("microllm.guardrail_engine", "evaluate_guardrail_in_process"),
+    "evaluate_live_llm_judge": ("microllm.guard_benchmark", "evaluate_live_llm_judge"),
+    "evaluate_studio_multi_mode": ("microllm.gradio_app", "evaluate_studio_multi_mode"),
+    "evaluate_tool_call": ("microllm.guard", "evaluate_tool_call"),
+    "evaluate_voc_gate_regime": ("microllm.backends.cascade", "evaluate_voc_gate_regime"),
+    "evaluate_web_dataset": ("microllm.web_benchmark_suite", "evaluate_web_dataset"),
+    "expected_calibration_error": ("microllm.calibration", "expected_calibration_error"),
+    "explain_counterfactual": ("microllm.backends.base", "explain_counterfactual"),
+    "explain_state_tokens": ("microllm.backends.base", "explain_state_tokens"),
+    "fetch_huggingface_rows": ("microllm.dataset_adapters", "fetch_huggingface_rows"),
+    "format_guard_benchmark_markdown": ("microllm.guard_benchmark", "format_guard_benchmark_markdown"),
+    "format_hf_jev_models_benchmarks_markdown": ("microllm.web_benchmark_suite", "format_hf_jev_models_benchmarks_markdown"),
+    "format_master_benchmark_markdown": ("microllm.benchmark_runner", "format_master_benchmark_markdown"),
+    "format_nli_hypothesis": ("microllm.backends.fast_encoder", "format_nli_hypothesis"),
+    "format_papers_markdown": ("microllm.papers", "format_papers_markdown"),
+    "format_pareto_benchmark_markdown": ("microllm.pareto_benchmark", "format_pareto_benchmark_markdown"),
+    "format_web_benchmarks_markdown": ("microllm.web_benchmark_suite", "format_web_benchmarks_markdown"),
+    "fuse_distributions": ("microllm.backends.cascade", "fuse_distributions"),
+    "get_academic_paper": ("microllm.papers", "get_academic_paper"),
+    "get_adapter_for_dataset": ("microllm.dataset_adapters", "get_adapter_for_dataset"),
+    "get_literature_taxonomy": ("microllm.papers", "get_literature_taxonomy"),
+    "l0_circular_rotation_readout": ("microllm.backends.prefill_llm", "l0_circular_rotation_readout"),
+    "list_academic_papers": ("microllm.papers", "list_academic_papers"),
+    "list_hf_jev_ecosystem_models": ("microllm.dataset_adapters", "list_hf_jev_ecosystem_models"),
+    "list_profiles": ("microllm.registry", "list_profiles"),
+    "load_gatekeeper_contract": ("microllm.guard", "load_gatekeeper_contract"),
+    "load_guard_benchmark_corpus": ("microllm.guard_benchmark", "load_guard_benchmark_corpus"),
+    "load_profile_scorer": ("microllm.registry", "load_profile_scorer"),
+    "load_web_dataset_fixture": ("microllm.dataset_adapters", "load_web_dataset_fixture"),
+    "multi_confidence": ("microllm.confidence", "multi_confidence"),
+    "pull_profile": ("microllm.registry", "pull_profile"),
+    "quantize_matrix_int8": ("microllm.registry", "quantize_matrix_int8"),
+    "resolve_markdown_links_for_hf": ("microllm.registry", "resolve_markdown_links_for_hf"),
+    "resolve_nli_entailment_idx": ("microllm.registry", "resolve_nli_entailment_idx"),
+    "rlcd2_proper_integral_score": ("microllm.research_challenge", "rlcd2_proper_integral_score"),
+    "run_all_benchmark_suites": ("microllm.benchmark_runner", "run_all_benchmark_suites"),
+    "run_all_hypothesis_validations": ("microllm.research_challenge", "run_all_hypothesis_validations"),
+    "run_all_web_benchmarks": ("microllm.web_benchmark_suite", "run_all_web_benchmarks"),
+    "run_guard_vs_judge_benchmark": ("microllm.guard_benchmark", "run_guard_vs_judge_benchmark"),
+    "run_hf_jev_model_benchmarks": ("microllm.web_benchmark_suite", "run_hf_jev_model_benchmarks"),
+    "run_mcp_stdio_server": ("microllm.mcp_server", "run_mcp_stdio_server"),
+    "run_pareto_benchmark": ("microllm.pareto_benchmark", "run_pareto_benchmark"),
+    "run_rlcd_experiment_in_process": ("microllm.server", "run_rlcd_experiment_in_process"),
+    "score_confidence": ("microllm.confidence", "score_confidence"),
+    "score_expectation": ("microllm.confidence", "score_expectation"),
+    "shifted_brier_reward": ("microllm.rlcd", "shifted_brier_reward"),
+    "sync_readme_to_huggingface_hub": ("microllm.registry", "sync_readme_to_huggingface_hub"),
+    "system_one_router": ("microllm.client", "system_one_router"),
+    "tune_cascade_pareto": ("microllm.calibration", "tune_cascade_pareto"),
+    "unimodal_ordinal_smooth": ("microllm.confidence", "unimodal_ordinal_smooth"),
+    "value_of_computation_gate": ("microllm.research_challenge", "value_of_computation_gate"),
+    "verify_downloaded_pdfs": ("microllm.papers", "verify_downloaded_pdfs"),
+    "verify_profile": ("microllm.registry", "verify_profile"),
+    "verify_tabular_rlcd_unbiased_gradient": ("microllm.rlcd", "verify_tabular_rlcd_unbiased_gradient"),
+}
 
 __all__ = [
     "ACADEMIC_PAPERS_CATALOG",
@@ -296,3 +434,20 @@ __all__ = [
     "verify_profile",
     "verify_tabular_rlcd_unbiased_gradient",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    """Resolve exported MicroLLM symbols lazily via PEP 562 without eager server/CLI/UI imports."""
+    target = _LAZY_EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod_path, attr_name = target
+    mod = importlib.import_module(mod_path)
+    value = getattr(mod, attr_name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    """Return module attributes including lazy exports for introspection and IDE autocomplete."""
+    return sorted(set(globals().keys()) | set(__all__))

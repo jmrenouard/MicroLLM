@@ -345,7 +345,10 @@ def test_custom_logit_scorer_injection_and_factories(monkeypatch: pytest.MonkeyP
     fake_ort.InferenceSession = _FakeSession  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "onnxruntime", fake_ort)
 
-    onnx_scorer = create_onnx_nli_scorer("model.onnx", "mock-deberta-nli")
+    with pytest.raises(ValueError):
+        create_onnx_nli_scorer("model.onnx", "mock-deberta-nli")
+
+    onnx_scorer = create_onnx_nli_scorer("model.onnx", "mock-deberta-nli", entailment_idx=2)
     assert onnx_scorer("State", "Query", "It is billing.") == pytest.approx(3.75)
 
 
@@ -500,14 +503,29 @@ def test_profile_registry_microllm_pull_and_full_4_rubric_guardrail(tmp_path: ob
 
     # 3. Verify `pull_profile` & CLI `microllm pull <profile>` into ~/.cache/microllm (via cache_dir)
     for prof_name in ("fast-cpu-int8", "multilingual", "guardrail"):
-        manifest = pull_profile(prof_name, cache_dir=cache_root, download_weights=False)
+        strict_manifest = pull_profile(
+            prof_name,
+            cache_dir=cache_root / "strict_only",
+            download_weights=False,
+        )
+        assert strict_manifest["installed"] is False
+        assert not (Path(strict_manifest["local_dir"]) / "model_quantized_int8.npz").exists()
+
+        manifest = pull_profile(
+            prof_name,
+            cache_dir=cache_root,
+            download_weights=False,
+            allow_synthetic_weights=True,
+        )
         assert manifest["profile"] == prof_name
         assert manifest["installed"] is True
         assert Path(manifest["local_dir"]).exists()
         assert (Path(manifest["local_dir"]) / "profile_manifest.json").exists()
         assert (Path(manifest["local_dir"]) / "model_quantized_int8.npz").exists()
 
-    exit_code = run_cli(["pull", "fast-cpu-int8", "--cache-dir", str(cache_root)])
+    strict_exit_code = run_cli(["pull", "fast-cpu-int8", "--cache-dir", str(cache_root / "strict_cli")])
+    assert strict_exit_code == 1
+    exit_code = run_cli(["pull", "fast-cpu-int8", "--cache-dir", str(cache_root), "--allow-synthetic"])
     assert exit_code == 0
     exit_list = run_cli(["list", "--cache-dir", str(cache_root)])
     assert exit_list == 0
@@ -524,9 +542,16 @@ def test_profile_registry_microllm_pull_and_full_4_rubric_guardrail(tmp_path: ob
     assert len(prof_get.json()["profiles"]) >= 3
 
     monkeypatch.setenv("MICROLLM_CACHE_DIR", str(cache_root))
-    prof_pull = http_client.post(
+    prof_pull_strict = http_client.post(
         "/v1/profiles/pull",
         json={"profile": "guardrail"},
+    )
+    assert prof_pull_strict.status_code == 200
+    assert prof_pull_strict.json()["installed"] is False
+
+    prof_pull = http_client.post(
+        "/v1/profiles/pull",
+        json={"profile": "guardrail", "allow_synthetic_weights": True},
     )
     assert prof_pull.status_code == 200
     assert prof_pull.json()["installed"] is True
