@@ -842,7 +842,7 @@ def test_docs_publish_workflow_triggers_permissions_build_and_sftp_deploy() -> N
 
 
 def test_gitignore_and_pyproject_docs_configuration() -> None:
-    """Verify .gitignore excludes site outputs and pyproject.toml defines docs extras at v0.4.1."""
+    """Verify .gitignore excludes site outputs and pyproject.toml defines docs extras at v0.5.0."""
     gitignore_lines = {
         line.strip()
         for line in GITIGNORE_PATH.read_text(encoding="utf-8").splitlines()
@@ -853,7 +853,7 @@ def test_gitignore_and_pyproject_docs_configuration() -> None:
 
     pyproject = _load_pyproject_toml()
     project = pyproject.get("project", {})
-    assert project.get("version") == "0.4.1"
+    assert project.get("version") == "0.5.0"
 
     docs_deps = project.get("optional-dependencies", {}).get("docs", [])
     joined_deps = " ".join(docs_deps)

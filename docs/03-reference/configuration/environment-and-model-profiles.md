@@ -1,6 +1,6 @@
 # Reference: Environment Variables, Model Profiles, Ports, and HTTP Endpoints
 
-Normative configuration matrix for **MicroLLM** (`micro-jev` `0.4.1`) across runtime, profiles, and HTTP routes.
+Normative configuration matrix for **MicroLLM** (`micro-jev` `0.5.0`) across runtime, profiles, and HTTP routes.
 
 ## 1. Environment Variables
 

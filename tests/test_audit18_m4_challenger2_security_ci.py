@@ -428,7 +428,7 @@ class TestEmpiricalStandaloneWheelIsolation:
     def verified_wheel(cls, tmp_path_factory: pytest.TempPathFactory) -> Path:
         """Ensure a valid built wheel exists in dist/ or isolated staging."""
         dist_dir = REPO_ROOT / "dist"
-        wheels = list(dist_dir.glob("micro_jev-0.4.1-*.whl"))
+        wheels = list(dist_dir.glob("micro_jev-0.5.0-*.whl"))
         if wheels:
             return wheels[0]
 
@@ -443,8 +443,8 @@ class TestEmpiricalStandaloneWheelIsolation:
         cmd = [sys.executable, "-m", "pip", "wheel", str(src_copy), "--no-deps", "-w", str(dist_out)]
         res = subprocess.run(cmd, capture_output=True, text=True)
         assert res.returncode == 0, f"Failed to build wheel:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
-        wheels = list(dist_out.glob("micro_jev-0.4.1-*.whl"))
-        assert len(wheels) > 0, "Failed to build micro_jev-0.4.1 wheel in isolated staging."
+        wheels = list(dist_out.glob("micro_jev-0.5.0-*.whl"))
+        assert len(wheels) > 0, "Failed to build micro_jev-0.5.0 wheel in isolated staging."
         return wheels[0]
 
     def test_wheel_packaged_json_files_all_valid_json(self, verified_wheel: Path) -> None:

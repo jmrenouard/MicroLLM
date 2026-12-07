@@ -296,7 +296,7 @@ class MicroLLMMCPServer:
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {
                         "name": "microllm-systemone-mcp",
-                        "version": "0.4.1",
+                        "version": "0.5.0",
                     },
                 },
             }

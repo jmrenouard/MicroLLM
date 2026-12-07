@@ -13,12 +13,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 from typing import Any
 from unittest import mock
 
 import numpy as np
 import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 from microllm.hf_publishing import (
     DATASET_REPO_ID,
@@ -526,3 +531,134 @@ class TestEnglishOnlyGovernanceAndDocumentation:
             assert "--model" in help_out
         finally:
             sys.stdout = old_stdout
+
+
+# =============================================================================
+# Class 7: TestSpaceSyncCircularImportSubprocess
+# =============================================================================
+class TestSpaceSyncCircularImportSubprocess:
+    """Black-box subprocess acceptance tests verifying R1 circular import resolution."""
+
+    @staticmethod
+    def _subprocess_env(cache_dir: Path) -> dict[str, str]:
+        """Build an isolated subprocess environment loading the working tree `src/` first."""
+        env = os.environ.copy()
+        src_path = str(REPO_ROOT / "src")
+        existing_pythonpath = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = f"{src_path}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else src_path
+        env["MICROLLM_CACHE_DIR"] = str(cache_dir)
+        return env
+
+    def test_cli_sync_space_bare_dry_run_subprocess_succeeds(self, tmp_path: Path) -> None:
+        cache_dir = tmp_path / "cache"
+        env = self._subprocess_env(cache_dir)
+
+        proc = subprocess.run(
+            [sys.executable, "-m", "microllm.cli", "sync-space", "--dry-run"],
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+        assert proc.returncode == 0, f"stderr: {proc.stderr}\nstdout: {proc.stdout}"
+        assert "ImportError" not in proc.stderr
+        assert "partially initialized module" not in proc.stderr
+
+        payload = json.loads(proc.stdout)
+        assert payload["status"] == "dry_run"
+        assert payload["upload_attempted"] is False
+        assert payload["network_calls_made"] == 0
+        assert payload["total_files"] >= 4
+
+        expected_staging = cache_dir / "staging" / "spaces" / "jmrenouard_microllm-decision-studio"
+        assert expected_staging.is_dir()
+        assert Path(payload["staging_dir"]).resolve() == expected_staging.resolve()
+        assert (expected_staging / "README.md").is_file()
+        assert (expected_staging / "app.py").is_file()
+        assert (expected_staging / "requirements.txt").is_file()
+        assert (expected_staging / "staging_manifest.json").is_file()
+
+    def test_cli_sync_space_dry_run_custom_staging_dir_subprocess(
+        self,
+        tmp_path: Path,
+        temp_staging_dir: Path,
+    ) -> None:
+        env = self._subprocess_env(tmp_path / "cache")
+
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "microllm.cli",
+                "sync-space",
+                "--dry-run",
+                "--staging-dir",
+                str(temp_staging_dir),
+                "--format",
+                "json",
+            ],
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+        assert proc.returncode == 0, f"stderr: {proc.stderr}\nstdout: {proc.stdout}"
+        assert "ImportError" not in proc.stderr
+        assert "partially initialized module" not in proc.stderr
+
+        payload = json.loads(proc.stdout)
+        assert payload["status"] == "dry_run"
+        assert payload["upload_attempted"] is False
+        assert payload["network_calls_made"] == 0
+        assert payload["total_files"] >= 4
+        assert (temp_staging_dir / "README.md").is_file()
+        assert (temp_staging_dir / "app.py").is_file()
+        assert (temp_staging_dir / "requirements.txt").is_file()
+
+    def test_hf_space_sync_and_publishing_import_order_agnostic_subprocess(self, tmp_path: Path) -> None:
+        env = self._subprocess_env(tmp_path / "cache")
+        script = "\n".join(
+            [
+                "import microllm.hf_space_sync as hfs",
+                "import microllm.hf_publishing as hfp",
+                "from microllm.hf_publishing import (",
+                "    build_space_readme,",
+                "    stage_hf_space,",
+                "    stage_space_bundle,",
+                "    sync_hf_space,",
+                ")",
+                "ns = {}",
+                'exec("from microllm.hf_publishing import *", ns)',
+                'for sym in ("build_space_readme", "stage_hf_space", "stage_space_bundle", "sync_hf_space"):',
+                "    assert sym in hfp.__all__, f'{sym} missing from __all__'",
+                "    assert sym in dir(hfp), f'{sym} missing from dir(hfp)'",
+                "    assert ns[sym] is getattr(hfs, sym), f'star import mismatch for {sym}'",
+                "assert build_space_readme is hfs.build_space_readme",
+                "assert stage_hf_space is hfs.stage_hf_space",
+                "assert stage_space_bundle is hfs.stage_space_bundle",
+                "assert sync_hf_space is hfs.sync_hf_space",
+                "try:",
+                '    getattr(hfp, "nonexistent_space_symbol")',
+                "except AttributeError:",
+                "    pass",
+                "else:",
+                '    raise AssertionError("Expected AttributeError for nonexistent_space_symbol")',
+            ]
+        )
+
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+        assert proc.returncode == 0, f"stderr: {proc.stderr}\nstdout: {proc.stdout}"
+        assert "ImportError" not in proc.stderr
+        assert "partially initialized module" not in proc.stderr

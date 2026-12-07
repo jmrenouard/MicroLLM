@@ -335,7 +335,7 @@ def create_app(
 
     app = FastAPI(
         title="MicroLLM System-One Decision Engine",
-        version="0.4.1",
+        version="0.5.0",
         description="100% JevCompat (/v1/systemone) Local Hybrid Engine (Gear 1 Fast Encoder + Gear 2 AnyJev L0 + OpenJev-RLCD)",
     )
 

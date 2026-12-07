@@ -11,7 +11,7 @@
 
 | Action ID | Date / Time (ISO) | Issue / Branch | Status | Request, Ongoing Changes & Expected Results |
 | :--- | :--- | :--- | :--- | :--- |
-| *(None)* | — | — | — | All actions completed. |
+| `ACT-140` | `2026-12-07T20:49:07Z` | `#315` / `chore/issue-315-release-v0.5.0` | `IN PROGRESS` | **Request**: Fix the remaining `microllm sync-space` circular `ImportError` on `main` (`02659d0`), bump synchronized version from `0.4.1` to `0.5.0`, author `CHANGELOG.md` and `docs/RELEASE_NOTES_v0.5.0.md`, validate all tests/CI/docs checks, merge to `main`, and publish `v0.5.0` (GitHub Release, PyPI, HF Space sync, and `/latest/` docs). **Changes (M1+M2)**: Replaced eager `hf_space_sync` re-exports in `src/microllm/hf_publishing.py` with PEP 562 `__getattr__`/`__dir__` + `if TYPE_CHECKING:` and added `TestSpaceSyncCircularImportSubprocess` in `tests/test_hf_publishing.py`; synchronized version `0.5.0` across all 6 primary surfaces + packaging/wheel/docs tests; added `## [0.5.0] - 2026-12-07` in `CHANGELOG.md`; authored `docs/RELEASE_NOTES_v0.5.0.md`; added `Release Notes v0.5.0` nav entry in `mkdocs.yml`; aligned version references to `0.5.0` across `docs/PRODUCT_DOCUMENTATION.md`, `docs/TECHNICAL_SPECIFICATIONS.md`, `docs/index.html`, `docs/03-reference/index.md`, `docs/03-reference/configuration/environment-and-model-profiles.md`, and fenced Docker tags in `docs/02-how-to-guides/deployment/deploy-microllm-docker.md`; logged `RCA-103` in `docs/RCA_REGISTER.md`. **Gate 1 Verified**: `1490 passed` (`91%` coverage), `ruff`/`flake8`/`mypy`/`bandit`/`mkdocs build --strict`/`build_versioned_docs.py` exited `0`, and `microllm sync-space --dry-run` exited `0`. Kept `IN PROGRESS` until PR `#...` & `/ponytail-review` are validated (`AGENTS.md` §2.3). |
 
 ---
 
