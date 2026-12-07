@@ -11,11 +11,26 @@
 
 | Action ID | Date / Time (ISO) | Issue / Branch | Status | Request, Ongoing Changes & Expected Results |
 | :--- | :--- | :--- | :--- | :--- |
-| `ACT-140` | `2026-12-07T20:49:07Z` | `#315` / `chore/issue-315-release-v0.5.0` | `IN PROGRESS` | **Request**: Fix the remaining `microllm sync-space` circular `ImportError` on `main` (`02659d0`), bump synchronized version from `0.4.1` to `0.5.0`, author `CHANGELOG.md` and `docs/RELEASE_NOTES_v0.5.0.md`, validate all tests/CI/docs checks, merge to `main`, and publish `v0.5.0` (GitHub Release, PyPI, HF Space sync, and `/latest/` docs). **Changes (M1+M2)**: Replaced eager `hf_space_sync` re-exports in `src/microllm/hf_publishing.py` with PEP 562 `__getattr__`/`__dir__` + `if TYPE_CHECKING:` and added `TestSpaceSyncCircularImportSubprocess` in `tests/test_hf_publishing.py`; synchronized version `0.5.0` across all 6 primary surfaces + packaging/wheel/docs tests; added `## [0.5.0] - 2026-12-07` in `CHANGELOG.md`; authored `docs/RELEASE_NOTES_v0.5.0.md`; added `Release Notes v0.5.0` nav entry in `mkdocs.yml`; aligned version references to `0.5.0` across `docs/PRODUCT_DOCUMENTATION.md`, `docs/TECHNICAL_SPECIFICATIONS.md`, `docs/index.html`, `docs/03-reference/index.md`, `docs/03-reference/configuration/environment-and-model-profiles.md`, and fenced Docker tags in `docs/02-how-to-guides/deployment/deploy-microllm-docker.md`; logged `RCA-103` in `docs/RCA_REGISTER.md`. **Gate 1 Verified**: `1490 passed` (`91%` coverage), `ruff`/`flake8`/`mypy`/`bandit`/`mkdocs build --strict`/`build_versioned_docs.py` exited `0`, and `microllm sync-space --dry-run` exited `0`. Kept `IN PROGRESS` until PR `#...` & `/ponytail-review` are validated (`AGENTS.md` §2.3). |
+| *(None)* | — | — | — | All actions completed. |
 
 ---
 
 ## 2. Completed Actions (`COMPLETED`)
+
+### ACT-140 — Fix `microllm sync-space` Circular Import, Synchronize `0.5.0`, Author Release Docs & Publish `v0.5.0` (`Issue #315`, `PR #316`)
+- **Timestamp**: `2026-12-07T21:35:41Z`
+- **Issue / Branch**: `#315` / `PR #316` (`chore/issue-315-release-v0.5.0`)
+- **Request**: Fix the remaining `microllm sync-space` circular import bug on `main` (`02659d0`), bump package version from `0.4.1` to `0.5.0`, author the `v0.5.0` changelog and release notes, validate all tests and CI checks, and publish release `v0.5.0` (GitHub Release, PyPI, Hugging Face Space sync, and `/latest/` documentation).
+- **Changes**:
+  - **Circular Import Fix & Subprocess Tests (`R1`)**: Replaced eager `from microllm.hf_space_sync import (...)` re-exports in `src/microllm/hf_publishing.py` with PEP 562 `__getattr__`/`__dir__` + `if TYPE_CHECKING:` (`_SPACE_SYNC_LAZY_EXPORTS`), and added `TestSpaceSyncCircularImportSubprocess` in `tests/test_hf_publishing.py` verifying fresh-process `microllm sync-space --dry-run` and bidirectional import order.
+  - **Synchronized `0.5.0` Version Surfaces (`R2`)**: Updated `0.4.1` -> `0.5.0` across `pyproject.toml`, `src/microllm/__init__.py`, `src/microllm/server.py`, `src/microllm/mcp_server.py`, `.github/workflows/ci.yml`, `tests/test_packaging_ci.py`, `tests/test_standalone_wheel.py`, `tests/test_audit18_m4_cicd_packaging.py`, `tests/test_audit18_m4_challenger2_security_ci.py`, and `tests/test_mkdocs_publishing.py`.
+  - **Release Documentation, Version Alignment & Governance (`R3`)**: Inserted `## [0.5.0] - 2026-12-07` in `CHANGELOG.md`; authored `docs/RELEASE_NOTES_v0.5.0.md`; added `Release Notes v0.5.0` nav entry in `mkdocs.yml`; aligned version references to `0.5.0` across `docs/PRODUCT_DOCUMENTATION.md`, `docs/TECHNICAL_SPECIFICATIONS.md`, `docs/index.html`, `docs/03-reference/index.md`, `docs/03-reference/configuration/environment-and-model-profiles.md`, and fenced `bash` Docker image tags in `docs/02-how-to-guides/deployment/deploy-microllm-docker.md`; logged `RCA-103` in `docs/RCA_REGISTER.md` and `ACT-140` in `docs/ACTION_LOGBOOK.md` (`23` total files touched across `M1`–`M3`).
+- **Result**:
+  - `.venv\Scripts\python.exe -m microllm.cli sync-space --dry-run --format json` exited `0` (`status=dry_run`, `total_files=71`, `upload_attempted=False`, `network_calls_made=0`).
+  - Full test suite `pytest --cov=microllm --cov-report=term-missing -v` (`NO_PROXY=127.0.0.1,localhost`) passed: **`1,490 passed, 0 failed`**, **`91%` coverage** (`11,509` statements).
+  - `ruff`, `flake8`, `mypy` (`54` source files), `bandit`, `mkdocs build --strict`, and `scripts/build_versioned_docs.py` all exited `0`.
+  - PR `#316` GitHub Actions CI checks passed (**`12` passed, `0` failed**) and PR-scoped `/ponytail-review` returned **`Verdict: Ship.`**.
+  - Release `v0.5.0` publication: pending merge to `main` and tag/release workflow execution.
 
 ### ACT-139 — Remediate Technical Debt, Decoupling, Strict Defaults, Calibration & Shortcut Traceability (`Issue #313`)
 - **Timestamp**: `2026-12-07T19:57:08Z`
