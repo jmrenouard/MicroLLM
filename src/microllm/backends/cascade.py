@@ -175,7 +175,7 @@ class DualGearCascadeBackend:
         )
         p_fused = (1.0 - eff_alpha) * p0 + eff_alpha * p1
         latency_ms = (time.perf_counter() - t0) * 1000.0
-        return {
+        out: dict[str, Any] = {
             "type": "noul",
             "noul": float(max(0.0, min(1.0, p_fused))),
             "x_confidence": round(abs(2.0 * p_fused - 1.0), 6),
@@ -188,6 +188,9 @@ class DualGearCascadeBackend:
             "x_p0": round(p0, 4),
             "x_p1": round(p1, 4),
         }
+        if res0.get("x_fallback_simulated") or res1.get("x_fallback_simulated"):
+            out["x_fallback_simulated"] = True
+        return out
 
     def evaluate_choice(
         self,
@@ -234,7 +237,7 @@ class DualGearCascadeBackend:
         conf = choice_confidence(fused_probs)
         conf_info = self.gear1.conformal.predict_set(fused_probs)
         latency_ms = (time.perf_counter() - t0) * 1000.0
-        return {
+        out: dict[str, Any] = {
             "type": "choice",
             "choice": best_choice,
             "probabilities": fused_probs,
@@ -248,6 +251,9 @@ class DualGearCascadeBackend:
             "x_gear_used": "cascade_fused",
             "x_l0_meta": res1.get("x_l0_meta"),
         }
+        if res0.get("x_fallback_simulated") or res1.get("x_fallback_simulated"):
+            out["x_fallback_simulated"] = True
+        return out
 
     def evaluate_score(
         self,
@@ -269,7 +275,7 @@ class DualGearCascadeBackend:
         conf = score_confidence(fused_probs)
         conf_info = self.gear1.conformal.predict_set(fused_probs)
         latency_ms = (time.perf_counter() - t0) * 1000.0
-        return {
+        out: dict[str, Any] = {
             "type": "score",
             "score": exp_score,
             "probabilities": fused_probs,
@@ -279,6 +285,9 @@ class DualGearCascadeBackend:
             "x_latency_ms": round(latency_ms, 3),
             "x_gear_used": "cascade_fused",
         }
+        if res0.get("x_fallback_simulated") or res1.get("x_fallback_simulated"):
+            out["x_fallback_simulated"] = True
+        return out
 
     def evaluate_multi(
         self,
@@ -305,7 +314,7 @@ class DualGearCascadeBackend:
         selected = [k for k, p in fused_probs.items() if p >= float(threshold)]
         conf = multi_confidence(fused_probs)
         latency_ms = (time.perf_counter() - t0) * 1000.0
-        return {
+        out: dict[str, Any] = {
             "type": "multi",
             "labels": selected,
             "probabilities": fused_probs,
@@ -313,6 +322,9 @@ class DualGearCascadeBackend:
             "x_latency_ms": round(latency_ms, 3),
             "x_gear_used": "cascade_fused",
         }
+        if res0.get("x_fallback_simulated") or res1.get("x_fallback_simulated"):
+            out["x_fallback_simulated"] = True
+        return out
 
 
 class MultilingualCascadeBackend:
@@ -414,7 +426,7 @@ class MultilingualCascadeBackend:
             if margin <= self.margin_threshold
             else ("entropy_high" if norm_entropy >= self.entropy_threshold else "low_confidence")
         )
-        return {
+        out: dict[str, Any] = {
             "type": "choice",
             "choice": best_choice,
             "probabilities": fused_probs,
@@ -433,6 +445,9 @@ class MultilingualCascadeBackend:
             "x_p0": res0["probabilities"],
             "x_p1": res1.get("probabilities", {}),
         }
+        if res0.get("x_fallback_simulated") or res1.get("x_fallback_simulated"):
+            out["x_fallback_simulated"] = True
+        return out
 
     def evaluate_noul(
         self,
@@ -461,7 +476,7 @@ class MultilingualCascadeBackend:
         p1 = float(res1["noul"])
         p_fused = (1.0 - self.fusion_alpha) * p0 + self.fusion_alpha * p1
         latency_ms = (time.perf_counter() - t0) * 1000.0
-        return {
+        out: dict[str, Any] = {
             "type": "noul",
             "noul": float(max(0.0, min(1.0, p_fused))),
             "x_confidence": round(abs(2.0 * p_fused - 1.0), 6),
@@ -476,6 +491,9 @@ class MultilingualCascadeBackend:
             "x_p0": round(p0, 4),
             "x_p1": round(p1, 4),
         }
+        if res0.get("x_fallback_simulated") or res1.get("x_fallback_simulated"):
+            out["x_fallback_simulated"] = True
+        return out
 
     def evaluate_score(
         self,
@@ -511,7 +529,7 @@ class MultilingualCascadeBackend:
             c_set = [str(exp_score)]
             c_abstain = False
         latency_ms = (time.perf_counter() - t0) * 1000.0
-        return {
+        out: dict[str, Any] = {
             "type": "score",
             "score": exp_score,
             "probabilities": fused_probs,
@@ -526,6 +544,9 @@ class MultilingualCascadeBackend:
             "x_latency_ms": round(latency_ms, 3),
             "x_gear_used": "cascade_neural",
         }
+        if res0.get("x_fallback_simulated") or res1.get("x_fallback_simulated"):
+            out["x_fallback_simulated"] = True
+        return out
 
     def evaluate_multi(
         self,
@@ -563,7 +584,7 @@ class MultilingualCascadeBackend:
         selected = [k for k, p in fused_probs.items() if p >= float(threshold)]
         conf = multi_confidence(fused_probs)
         latency_ms = (time.perf_counter() - t0) * 1000.0
-        return {
+        out: dict[str, Any] = {
             "type": "multi",
             "labels": selected,
             "probabilities": fused_probs,
@@ -576,6 +597,9 @@ class MultilingualCascadeBackend:
             "x_latency_ms": round(latency_ms, 3),
             "x_gear_used": "cascade_neural",
         }
+        if res0.get("x_fallback_simulated") or res1.get("x_fallback_simulated"):
+            out["x_fallback_simulated"] = True
+        return out
 
 
 def create_multilingual_backend(

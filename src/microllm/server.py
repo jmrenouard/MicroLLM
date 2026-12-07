@@ -384,31 +384,6 @@ def create_app(
                 )
             return cascade_backends[clean]
 
-    def get_neural_backend(m_name: str) -> FastEncoderBackend:
-        clean = "mdeberta" if "mdeberta" in str(m_name).lower() else "minilm"
-        with _model_sync_lock:
-            if clean not in neural_backends:
-                from microllm.registry import load_profile_scorer
-
-                p_name = "multilingual-minilm-int8" if clean == "minilm" else "multilingual-mdeberta-int8"
-                neural_backends[clean] = FastEncoderBackend(logit_scorer=load_profile_scorer(p_name))
-            return neural_backends[clean]
-
-    def get_cascade_backend(m_name: str) -> MultilingualCascadeBackend:
-        clean = "mdeberta" if "mdeberta" in str(m_name).lower() else "minilm"
-        with _model_sync_lock:
-            if clean not in cascade_backends:
-                g2 = get_neural_backend(clean)
-                cascade_backends[clean] = MultilingualCascadeBackend(
-                    gear1=gear1,
-                    gear2=g2,
-                    neural_model_name=clean,
-                    margin_threshold=0.12,
-                    entropy_threshold=0.88,
-                    fusion_alpha=0.75,
-                )
-            return cascade_backends[clean]
-
     telemetry_state: dict[str, Any] = {
         "total_requests": 0,
         "systemone_requests": 0,

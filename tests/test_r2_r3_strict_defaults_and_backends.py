@@ -21,6 +21,7 @@ from microllm.backends.base import (
     _embed_text_cached,
     resolve_nli_entailment_idx,
 )
+from microllm.backends.cascade import DualGearCascadeBackend
 from microllm.backends.fast_encoder import (
     FastEncoderBackend,
     NoulCalibrationConfig,
@@ -438,3 +439,61 @@ def test_evaluate_noul_decomposition_semantics_and_gear2_routing(tmp_path: Path)
     )
     assert g2_res.get("x_gear_used") == "gear2_cross_encoder"
     assert g2_res.get("x_escalated_to_cross_encoder") is True
+
+
+def test_cascade_propagates_gear2_x_fallback_simulated_across_all_primitives() -> None:
+    """Verify DualGearCascadeBackend propagates x_fallback_simulated=True from Gear 2."""
+    unreachable_client = _UnreachableHttpClient()
+    for scorer_factory in (create_openai_logprobs_slot_scorer, create_llamacpp_slot_scorer):
+        scorer = scorer_factory(http_client=unreachable_client, allow_offline_fallback=True)
+        gear2 = AnyJevPrefillBackend(slot_scorer=scorer, allow_offline_fallback=True)
+        cascade = DualGearCascadeBackend(gear2=gear2, gate_threshold=1.01)
+
+        noul_res = cascade.evaluate_noul(
+            "Please refund my duplicate invoice charge.",
+            "Is this a refund request?",
+            {"true": "Requests refund", "false": "General inquiry"},
+        )
+        assert noul_res.get("x_gear_used") == "cascade_fused"
+        assert noul_res.get("x_fallback_simulated") is True
+
+        choice_res = cascade.evaluate_choice(
+            "My parcel never arrived.",
+            "Route ticket",
+            {
+                "billing": "Invoices and refunds",
+                "shipping": "Missing parcel and delivery",
+                "technical": "Server crash",
+            },
+        )
+        assert choice_res.get("x_gear_used") == "cascade_fused"
+        assert choice_res.get("x_fallback_simulated") is True
+
+        score_res = cascade.evaluate_score(
+            "Everything is broken and unusable right now.",
+            "Rate severity",
+            ["Low", "Medium", "High", "Critical"],
+        )
+        assert score_res.get("x_gear_used") == "cascade_fused"
+        assert score_res.get("x_fallback_simulated") is True
+
+        multi_res = cascade.evaluate_multi(
+            "Refund duplicate invoice and fix login crash.",
+            "Select tags",
+            {"billing": "Invoice refund", "technical": "Login crash"},
+        )
+        assert multi_res.get("x_gear_used") == "cascade_fused"
+        assert multi_res.get("x_fallback_simulated") is True
+
+    healthy_scorer = create_openai_logprobs_slot_scorer(http_client=_HealthyOpenAIHttpClient())
+    healthy_cascade = DualGearCascadeBackend(
+        gear2=AnyJevPrefillBackend(slot_scorer=healthy_scorer),
+        gate_threshold=1.01,
+    )
+    healthy_choice = healthy_cascade.evaluate_choice(
+        "Billing problem",
+        "Route",
+        {"a": "Option A", "b": "Option B"},
+    )
+    assert healthy_choice.get("x_gear_used") == "cascade_fused"
+    assert healthy_choice.get("x_fallback_simulated") is not True
