@@ -243,7 +243,7 @@ def test_idea_038_automated_hf_readme_sync_and_github_workflow() -> None:
 def test_all_version_surfaces_synchronized() -> None:
     """Verify package, FastAPI, MCP server, and CI wheel version surfaces match pyproject.toml."""
     expected_version = str(_load_pyproject(ROOT / "pyproject.toml")["project"]["version"])
-    assert expected_version == "0.4.1"
+    assert expected_version == "0.5.0"
 
     import microllm
 

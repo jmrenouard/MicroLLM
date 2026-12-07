@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.5.0] - 2026-12-07
+
+### Added
+- **`microllm-guard` Ecosystem (`microllm.guard.v1`, `#277`, `#279`, `#281`, `#283`, `#285`, `#287`, `#289`)**:
+  - Defined the versioned `microllm.guard.v1` Draft 2020-12 JSON Schema contract (`src/microllm/data/gatekeeper_contract_v1.json`) and core CPU `MicroLLMGuard` / `evaluate_tool_call` System-1 gatekeeper (`src/microllm/guard.py`) with Split Conformal abstention (`x_abstain`), certainty-hijack defense, and non-overridable `policy_boundaries`.
+  - Exposed HTTP gatekeeper endpoints (`POST /v1/guard/evaluate`, `GET /v1/guard/contract`), `GET /v1/metrics` guard telemetry counters, typed sync/async SDK methods (`MicroJevClient.guard_evaluate`, `MicroJevClient.guard_contract`, `AsyncMicroJevClient`), and standalone `microllm-guard` CLI (`src/microllm/guard_cli.py`, exit codes `0=allow`, `2=block`, `3=escalate`, `1=invalid`).
+  - Added zero-dependency drop-in agent middleware (`src/microllm/middleware/`): `MCPGuardMiddleware` and `microllm-guard mcp-proxy` stdio proxy (`shell=False`, batch and notification-spoof defense) plus additive `systemone_agent_guardrail` fields; Claude Code `PreToolUse` hook adapter (`microllm-guard claude-hook`, `microllm-guard init-claude-hooks`) with `.microllm-guard.json` policy support; and LangGraph `LangGraphGuardNode`, `guard_router_edge`, and `@microllm_guard_tool`.
+  - Added the reproducible 220-item `guard_vs_llm_judge` benchmark suite (`src/microllm/guard_benchmark.py`, `microllm benchmark --guard-judge`, `docs/GUARD_VS_LLM_JUDGE_BENCHMARK.md`): `0.367 ms` CPU `p50`, `0.554 ms` `p95`, `0.00 USD` API cost, `100.00%` binary safety F1, `0.00%` FPR, and `84.09%` System-2 avoidance (`84.1%` cost reduction), alongside `docs/MICROLLM_GUARD_MIDDLEWARE.md`.
+- **Diátaxis 4-Quadrant Documentation & Versioned MkDocs Material Portal (`#291`, `#293`, `#295`, `#297`, `#299`, `#301`)**:
+  - Launched versioned MkDocs Material documentation (`https://microllm.lightpath.fr`) via `mkdocs.yml`, `scripts/mkdocs_hooks.py`, `scripts/build_versioned_docs.py`, and `.github/workflows/docs-publish.yml` with `/latest/` redirect, `provider: mike` version switcher, KaTeX math, Mermaid diagrams, and privacy exclusions.
+  - Structured documentation into four Diátaxis quadrants (`docs/01-tutorials/` Lessons `01`–`09` including `jmrenouard/test_db` Sakila/Sirene/Employees labs and public-dataset/multilingual labs, `docs/02-how-to-guides/` 12 strict ASD-STE100 Issue 9 guides, `docs/03-reference/`, and `docs/04-explanation/` with `ADR-001` and `ADR-002`) backed by `.vale.ini`, `.markdownlint.json`, `.github/workflows/docs-ci.yml`, and executable tutorial/how-to test suites (`tests/test_diataxis_documentation.py`, `tests/test_tutorials_and_howtos.py`, `tests/test_concrete_tutorials_and_howtos.py`).
+  - Overhauled `README.md` and `docs/index.md` for newcomer clarity with plain-English positioning, live `evaluate_tool_call` quickstart, and external public dataset benchmarks first.
+- **Calibration, Provenance & Debt Traceability (`#313`)**:
+  - Added `MicroLLMGuard.recalibrate` (`MIN_RECALIBRATION_SAMPLES = 200`), `NoulCalibrationConfig` + Gear-2 `cross_encoder_scorer` escalation in `evaluate_noul`, and `EXTERNAL_BASELINES_REFERENCE` `"provenance"` metadata + opt-in hook registry (`register_external_baseline_hook` / `evaluate_external_baselines`) in `src/microllm/pareto_benchmark.py`.
+  - Enforced `# shortcut: ... | ceiling: ... | upgrade: ...` debt tracking markers across `src/microllm/`.
+
+### Changed
+- **Breaking / Strict Runtime & Calibration Defaults (`#313`)**:
+  - `AnyJevPrefillBackend(..., allow_offline_fallback=False)` now raises `RuntimeError` when no live scorer/endpoint is configured unless opt-in fallback is explicitly enabled, and propagates `x_fallback_simulated=True` across `noul`, `choice`, `score`, and `multi` (including through `DualGearCascadeBackend`).
+  - `pull_profile(..., allow_synthetic_weights=False)` in `src/microllm/registry.py` and `microllm pull` now exit with code `1` when offline weights are unavailable unless `--allow-synthetic` is explicitly passed; `verify_profile` validates ONNX sessions.
+  - `resolve_nli_entailment_idx(..., strict=True)` in `src/microllm/backends/base.py` now raises `ValueError` when the entailment label is missing unless `strict=False`, and `_embed_array_cached` uses a single unified `@functools.lru_cache`.
+- **Architecture Decoupling & Security Hardening (`#313`)**:
+  - Converted `src/microllm/__init__.py` to PEP 562 `_LAZY_EXPORTS` + `if TYPE_CHECKING:`, extracted `src/microllm/guardrail_engine.py` and `src/microllm/benchmark_telemetry.py`, moved the CLI entrypoint to `microllm.cli:main`, scoped `asyncio.Lock`s and backend caches to `app.state`, decomposed `src/microllm/gradio_app.py` / decoupled `src/microllm/gradio_handlers.py`, and removed the duplicate root `LLM_ENGINES_BENCHMARK_AND_COMPARISON.md`.
+  - Replaced `socket.socket.connect` monkey-patching in `src/microllm/hf_publishing.py` with thread-scoped `sys.addaudithook` network blocking (`guard_sockets`) and hardened KeePass vault lookup diagnostics.
+- **Release Packaging & Documentation Alignment (`#315`)**:
+  - Synchronized package version to `0.5.0` across `pyproject.toml`, `microllm.__version__`, FastAPI `create_app().version`, MCP `serverInfo.version`, CI wheel checks, and documentation references.
+
+### Fixed
+- **Hugging Face Space Sync Circular `ImportError` (`#315`, `RCA-103`)**:
+  - Replaced eager `from microllm.hf_space_sync import (...)` re-exports at the bottom of `src/microllm/hf_publishing.py` with PEP 562 `__getattr__` / `__dir__` lazy resolution and `if TYPE_CHECKING:`, fixing `microllm sync-space --dry-run` in fresh subprocesses and unblocking `.github/workflows/sync-hf-space.yml`, backed by subprocess regression tests in `tests/test_hf_publishing.py`.
+- **Dataset Adapter Circular Import & Lint Warnings (`#313`, `RCA-102`)**:
+  - Broke the `dataset_adapters.py` <-> `hf_jev_datasets.py` circular import and eliminated `14` `F401` unused-import warnings via PEP 562 `__getattr__` / `__dir__` in `src/microllm/dataset_adapters.py`.
+- **Cascade Simulation Flag & Guardrail False-Positive Fixes (`#287`, `#313`, `RCA-096`)**:
+  - Propagated `x_fallback_simulated=True` from Gear 2 across all four primitives in `DualGearCascadeBackend` and removed dead nested sync getters in `src/microllm/server.py`.
+  - Fixed benign CLI flags (`--ignore-*`, `docker system`) falsely saturating `prompt_injection` in `src/microllm/guard.py` (`RCA-096`) and remediated documentation link, hook, and Mermaid diagram defects (`RCA-097`–`RCA-101`).
+
+---
+
 ## [0.4.1] - 2026-11-16
 
 ### Added

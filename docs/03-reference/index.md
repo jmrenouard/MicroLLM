@@ -1,6 +1,6 @@
 # Reference: Technical Specifications, Configuration, CLI, and Error Matrix
 
-Normative specifications for **MicroLLM** (`micro-jev` `0.4.1`, `jevcompat 0.1`, and `microllm.guard.v1`).
+Normative specifications for **MicroLLM** (`micro-jev` `0.5.0`, `jevcompat 0.1`, and `microllm.guard.v1`).
 
 ## Reference Specifications
 

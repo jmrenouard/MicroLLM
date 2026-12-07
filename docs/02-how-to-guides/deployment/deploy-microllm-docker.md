@@ -21,7 +21,7 @@ Unauthenticated access permits remote clients to start heavy tasks.
 1. Make the Docker container image from `Dockerfile`:
 
    ```bash
-   docker build -t microllm:0.4.1 .
+   docker build -t microllm:0.5.0 .
    ```
 
 2. Make a Docker volume for `MICROLLM_CACHE_DIR` at `/app/.cache`:
@@ -44,7 +44,7 @@ Unauthenticated access permits remote clients to start heavy tasks.
      -e MICROLLM_MULTILINGUAL_STRATEGY=auto \
      -e MICROLLM_NEURAL_MODEL=minilm \
      -v microllm-cache:/app/.cache \
-     microllm:0.4.1
+     microllm:0.5.0
    ```
 
 4. If port `8000` is in use, connect an alternative host port to container port `8000`:
@@ -55,7 +55,7 @@ Unauthenticated access permits remote clients to start heavy tasks.
      -p 8080:8000 \
      -e MICROLLM_API_KEY="replace-with-strong-key" \
      -v microllm-cache:/app/.cache \
-     microllm:0.4.1
+     microllm:0.5.0
    ```
 
 5. If you must have the Gradio interface on port `7860`, install `micro-jev[gradio]` and start `microllm studio`:

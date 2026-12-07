@@ -18,13 +18,14 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
+import importlib
 import json
 import logging
 import os
 from pathlib import Path
 import sys
 import threading
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -33,6 +34,14 @@ from microllm.registry import (
     get_cache_dir,
     quantize_matrix_int8,
 )
+
+if TYPE_CHECKING:
+    from microllm.hf_space_sync import (
+        build_space_readme as build_space_readme,
+        stage_hf_space as stage_hf_space,
+        stage_space_bundle as stage_space_bundle,
+        sync_hf_space as sync_hf_space,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -1176,12 +1185,60 @@ def publish_cli(args: Any) -> int:
         return 1
 
 
-# Re-exports for Hugging Face Space synchronization (Milestone 7)
-from microllm.hf_space_sync import (  # noqa: E402, F401
-    build_space_readme,
-    stage_hf_space,
-    stage_space_bundle,
-    sync_hf_space,
+_SPACE_SYNC_LAZY_EXPORTS: frozenset[str] = frozenset(
+    {
+        "build_space_readme",
+        "stage_hf_space",
+        "stage_space_bundle",
+        "sync_hf_space",
+    }
 )
+
+__all__ = [
+    "AuthenticationError",
+    "DATASET_REPO_ID",
+    "DEFAULT_CORPUS_REL_PATH",
+    "DEFAULT_RESULTS_REL_PATH",
+    "MODEL_PUBLISH_ALIASES",
+    "MicroLLMMultilingualBenchmarksAdapter",
+    "PUBLISHABLE_MICROLLM_HF_MODELS",
+    "PublishingError",
+    "build_multilingual_dataset_card",
+    "build_multilingual_model_card",
+    "build_space_readme",
+    "calculate_sha256",
+    "get_vault_paths",
+    "guard_sockets",
+    "mask_token",
+    "publish_all",
+    "publish_all_multilingual_models",
+    "publish_cli",
+    "publish_dataset",
+    "publish_dataset_to_hf",
+    "publish_model",
+    "publish_model_to_hf",
+    "resolve_hf_token",
+    "stage_dataset_corpus",
+    "stage_hf_space",
+    "stage_model_profile",
+    "stage_space_bundle",
+    "sync_hf_space",
+    "validate_multilingual_corpus_schema",
+]
+
+
+def __getattr__(name: str) -> Any:
+    """Lazily resolve `microllm.hf_space_sync` re-exports via PEP 562 to prevent circular imports."""
+    if name in _SPACE_SYNC_LAZY_EXPORTS:
+        space_mod = importlib.import_module("microllm.hf_space_sync")
+        value = getattr(space_mod, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    """Include lazy Space sync re-exports in module introspection."""
+    return sorted(set(globals().keys()) | set(__all__))
 
 

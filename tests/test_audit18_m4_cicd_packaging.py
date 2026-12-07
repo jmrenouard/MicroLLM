@@ -99,7 +99,7 @@ class TestPoint13StandaloneWheelPackagingAndExecution:
     def packaged_wheel(self, tmp_path_factory: pytest.TempPathFactory) -> Path:
         """Locate or build the wheel for verification."""
         dist_dir = REPO_ROOT / "dist"
-        wheels = list(dist_dir.glob("micro_jev-0.4.1-*.whl"))
+        wheels = list(dist_dir.glob("micro_jev-0.5.0-*.whl"))
         if wheels:
             return wheels[0]
 
@@ -113,8 +113,8 @@ class TestPoint13StandaloneWheelPackagingAndExecution:
         dist_out = tmp_path_factory.mktemp("dist")
         cmd = [sys.executable, "-m", "pip", "wheel", str(src_copy), "--no-deps", "-w", str(dist_out)]
         subprocess.run(cmd, check=True, capture_output=True)
-        wheels = list(dist_out.glob("micro_jev-0.4.1-*.whl"))
-        assert len(wheels) > 0, "Failed to build micro_jev-0.4.1 wheel in isolated staging."
+        wheels = list(dist_out.glob("micro_jev-0.5.0-*.whl"))
+        assert len(wheels) > 0, "Failed to build micro_jev-0.5.0 wheel in isolated staging."
         return wheels[0]
 
     def test_ci_workflow_has_wheel_test_step(self) -> None:

@@ -1936,6 +1936,21 @@ $$
 
 ---
 
+### RCA-103 — Masked Circular Import Between `hf_publishing.py` and `hf_space_sync.py` Exposed by `microllm sync-space --dry-run` (`Issue #315`)
+- **Date / Linked Action**: `2026-12-07` (`ACT-140` / Issue `#315`)
+- **Observed Symptom**:
+  - Running `.venv\Scripts\python.exe -m microllm.cli sync-space --dry-run` in a fresh subprocess—and executing `.github/workflows/sync-hf-space.yml` in GitHub Actions run `47908264191` on `main` (`02659d0`)—failed with exit code `1` and `ImportError: cannot import name 'build_space_readme' from partially initialized module 'microllm.hf_space_sync' (most likely due to a circular import)`.
+- **Root Cause Analysis (5 Whys)**:
+  1. *Why did `microllm sync-space --dry-run` raise `ImportError`?* Because `src/microllm/cli.py` lazily imports `from microllm.hf_space_sync import sync_hf_space`, which at line 16 imports `calculate_sha256` and `get_cache_dir` from `microllm.hf_publishing` before `hf_space_sync.py` defines `build_space_readme`; meanwhile, the bottom of `src/microllm/hf_publishing.py` eagerly executed `from microllm.hf_space_sync import (build_space_readme, stage_hf_space, stage_space_bundle, sync_hf_space)`.
+  2. *Why did existing unit tests miss the regression?* Because `tests/test_challenger_m4_2_stress.py` invoked `run_cli(["sync-space", "--dry-run", "--format", "json"])` in-process after earlier test modules had already imported `microllm.hf_publishing` first, masking the reverse `hf_space_sync` -> `hf_publishing` initialization order.
+- **Applied Change / Fix**:
+  - Replaced the eager `from microllm.hf_space_sync import (...)` re-exports in [`src/microllm/hf_publishing.py`](../src/microllm/hf_publishing.py) with an `if TYPE_CHECKING:` explicit `as` re-export block plus PEP 562 `__getattr__`, `__dir__`, `_SPACE_SYNC_LAZY_EXPORTS`, and `__all__`, preserving exact object identity (`is`) for callers importing Space sync helpers from `microllm.hf_publishing`.
+  - Added fresh-subprocess regression tests (`TestSpaceSyncCircularImportSubprocess`) in [`tests/test_hf_publishing.py`](../tests/test_hf_publishing.py) verifying bare `python -m microllm.cli sync-space --dry-run`, custom `--staging-dir`, and bidirectional import order (`hf_space_sync` <-> `hf_publishing` including `from microllm.hf_publishing import *`).
+- **Result & Non-Regression Test**:
+  - Fresh subprocess execution of `microllm sync-space --dry-run` exits `0` with `"status": "dry_run"`, `"upload_attempted": false`, and `"network_calls_made": 0`, independent of module import order and with zero `F401`/`E402` or `mypy` issues.
+
+---
+
 ## 2. Technical Dead-Ends & Abandoned Leads (`IMP`)
 
 ### IMP-001 — Rewarding the Group-Mean Prediction $\mathbb{E}_r[u(r)]$ in RLCD Training

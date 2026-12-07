@@ -173,7 +173,7 @@ if TYPE_CHECKING:
         run_hf_jev_model_benchmarks,
     )
 
-__version__ = "0.4.1"
+__version__ = "0.5.0"
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "ACADEMIC_PAPERS_CATALOG": ("microllm.papers", "ACADEMIC_PAPERS_CATALOG"),
