@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from microllm.benchmark_telemetry import compute_latency_percentiles
 from microllm.benchmarks import (
     build_benchmark_corpus,
     format_markdown_benchmark_table,
@@ -12,6 +13,7 @@ from microllm.benchmarks import (
 
 __all__ = [
     "build_benchmark_corpus",
+    "compute_latency_percentiles",
     "format_markdown_benchmark_table",
     "main",
     "run_benchmark_suite",

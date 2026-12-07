@@ -20,10 +20,9 @@ import time
 from pathlib import Path
 from typing import Any
 import numpy as np
-from fastapi.testclient import TestClient
 
 from microllm.backends.base import (
-    _embed_text_cached,
+    _embed_array_cached,
     explain_counterfactual,
     explain_state_tokens,
 )
@@ -40,7 +39,6 @@ from microllm.benchmarks import (
 )
 from microllm.confidence import run_hierarchical_tournament
 from microllm.registry import dequantize_matrix_int8, quantize_matrix_int8
-from microllm.server import create_app
 from microllm.product_independent_cases import (
     PRODUCT_INDEPENDENT_DOMAINS,
     build_product_independent_test_entries,
@@ -311,6 +309,7 @@ def build_quality_test_cases(target_cases: int = 750) -> list[dict[str, Any]]:
     t8_count = extra_budget - t6_count - t7_count
 
     cases: list[dict[str, Any]] = list(base_540)
+    # shortcut: deterministic parametric template expansion for Tracks 6-8 (APP-007) | ceiling: seeded synthetic matrices and templated payloads rather than live production traces | upgrade: supply an external production JSONL trace corpus to run_quality_validation_suite()
     cases.extend(_build_track6_contract_and_boundary_cases(max(1, t6_count)))
     cases.extend(_build_track7_multilingual_and_xai_cases(max(1, t7_count)))
     cases.extend(_build_track8_performance_sla_and_stress_cases(max(1, t8_count)))
@@ -323,6 +322,9 @@ def build_quality_test_cases(target_cases: int = 750) -> list[dict[str, Any]]:
 
 def _evaluate_track6_contract_and_boundaries(cases: list[dict[str, Any]]) -> tuple[dict[str, Any], int]:
     """Execute Track 6 (`jevcompat_contract_and_boundaries`) and verify 0 HTTP 5xx and 100% contract compliance."""
+    from fastapi.testclient import TestClient
+    from microllm.server import create_app
+
     client = TestClient(create_app())
     auth_client = TestClient(create_app(api_key="test-quality-secret-key"))
     gear1 = FastEncoderBackend()
@@ -476,8 +478,11 @@ def _evaluate_track8_performance_sla_and_stress(
     gear1: FastEncoderBackend,
 ) -> tuple[dict[str, Any], list[float], float, int]:
     """Execute Track 8 (`performance_sla_and_batch_stress`) and measure latency, cache, batch & INT8 MSE."""
+    from fastapi.testclient import TestClient
+    from microllm.server import create_app
+
     client = TestClient(create_app())
-    _embed_text_cached.cache_clear()
+    _embed_array_cached.cache_clear()
 
     passed = 0
     latencies_ms: list[float] = []
@@ -545,7 +550,7 @@ def _evaluate_track8_performance_sla_and_stress(
                 if summary.get("total_items") == batch_size and "p50_latency_ms" in summary:
                     passed += 1
 
-    cache_info = _embed_text_cached.cache_info()
+    cache_info = _embed_array_cached.cache_info()
     mean_mse = float(np.mean(quant_mses)) if quant_mses else 0.0
     total = max(1, len(cases))
     return (

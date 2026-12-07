@@ -76,6 +76,7 @@ def rlcd2_weighted_brier_reward(u: np.ndarray, target: int) -> float:
     conf = float(np.max(probs))
     weight = beta_decision_weight(conf)
     base_brier_loss = 1.0 - shifted_brier_reward(probs, target)
+    # shortcut: multiplicative Beta(8,2) weighting w(max(u)) * B(u, y) instead of StartLux integral score (APP-009) | ceiling: chain-rule derivative bias when differentiating wrt confidence | upgrade: use rlcd2_proper_integral_score() in research_challenge.py for exact proper integral rewards
     return float(1.0 - weight * base_brier_loss)
 
 
@@ -287,6 +288,7 @@ class RLCDDecisionHeadTrainer:
         self.config = config or RLCDConfig()
         self.rng = np.random.default_rng(abs(int(seed)))
 
+        # shortcut: NumPy linear-tanh Gaussian rationale modulator (num_rollouts=4) instead of GPU LLM backpropagation (APP-006) | ceiling: linear feature space capacity without generative Transformer fine-tuning | upgrade: run GPU LoRA/TRL RLCD fine-tuning script for full generative rationale weights
         # Initialize uncalibrated weights
         self.w_readout = self.rng.normal(0.0, 0.25, size=(self.d_feat, self.k_classes))
         self.b_readout = np.zeros(self.k_classes, dtype=np.float64)
@@ -368,6 +370,7 @@ class RLCDDecisionHeadTrainer:
             if self.config.use_rlcd2_weights:
                 c_raw = np.max(u, axis=1)
                 c_clip = np.clip(c_raw, 1e-4, 1.0 - 1e-4)
+                # shortcut: stop-gradient multiplicative Beta(8,2) weighting in Stage 1 instead of closed-form incomplete-Beta integral score (APP-009) | ceiling: fixed-confidence Brier reweighting without integral cumulative ordinal support | upgrade: use rlcd2_proper_integral_score() in research_challenge.py when exact integral rewards are required
                 weights = 0.5 + 0.5 * 72.0 * (c_clip**7) * (1.0 - c_clip)
             else:
                 weights = np.ones(n, dtype=np.float64)

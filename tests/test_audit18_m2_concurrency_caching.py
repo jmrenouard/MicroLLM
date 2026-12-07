@@ -15,7 +15,6 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import inspect
 import json
-import os
 from pathlib import Path
 import time
 from typing import Any
@@ -32,8 +31,6 @@ from microllm.backends.base import (
 from microllm.mcp_server import MicroLLMMCPServer
 from microllm.rlcd import RLCDConfig, RLCDDecisionHeadTrainer
 from microllm.server import (
-    _benchmark_lock,
-    _model_loading_lock,
     _model_sync_lock,
     atomic_write_json,
     create_app,
@@ -53,15 +50,21 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_point07_benchmark_lock_returns_409_when_locked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify POST /v1/benchmark returns HTTP 409 Conflict when _benchmark_lock is already held."""
+    """Verify POST /v1/benchmark returns HTTP 409 Conflict when app.state.benchmark_lock is already held."""
     monkeypatch.setenv("MICROLLM_CACHE_DIR", str(tmp_path))
     app = create_app()
+    assert isinstance(app.state.benchmark_lock, asyncio.Lock)
+    assert app.state._benchmark_lock is app.state.benchmark_lock
     with TestClient(app, raise_server_exceptions=False) as client:
-        # Simulate an ongoing benchmark by acquiring the lock
-        async def _acquire() -> None:
-            await _benchmark_lock.acquire()
+        assert client.portal is not None
 
-        asyncio.run(_acquire())
+        async def _acquire() -> None:
+            await app.state.benchmark_lock.acquire()
+
+        async def _release() -> None:
+            app.state.benchmark_lock.release()
+
+        client.portal.call(_acquire)
         try:
             resp = client.post("/v1/benchmark", json={})
             assert resp.status_code == 409, f"Expected 409 Conflict, got {resp.status_code}"
@@ -70,46 +73,59 @@ def test_point07_benchmark_lock_returns_409_when_locked(tmp_path: Path, monkeypa
             resp_run = client.post("/v1/benchmark/run", json={})
             assert resp_run.status_code == 409, f"Expected 409 Conflict, got {resp_run.status_code}"
         finally:
-            _benchmark_lock.release()
+            client.portal.call(_release)
 
 
 def test_point07_external_benchmark_lock_returns_409_when_locked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify POST /v1/benchmark/external returns HTTP 409 Conflict when _benchmark_lock is held."""
+    """Verify POST /v1/benchmark/external returns HTTP 409 Conflict when app.state.benchmark_lock is held."""
     monkeypatch.setenv("MICROLLM_CACHE_DIR", str(tmp_path))
     app = create_app()
     with TestClient(app, raise_server_exceptions=False) as client:
-        async def _acquire() -> None:
-            await _benchmark_lock.acquire()
+        assert client.portal is not None
 
-        asyncio.run(_acquire())
+        async def _acquire() -> None:
+            await app.state.benchmark_lock.acquire()
+
+        async def _release() -> None:
+            app.state.benchmark_lock.release()
+
+        client.portal.call(_acquire)
         try:
             resp = client.post("/v1/benchmark/external", json={})
             assert resp.status_code == 409, f"Expected 409 Conflict, got {resp.status_code}"
             assert "already in progress" in resp.json().get("detail", "")
         finally:
-            _benchmark_lock.release()
+            client.portal.call(_release)
 
 
 def test_point07_hf_jev_models_benchmark_lock_returns_409_when_locked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify POST /v1/benchmark/hf-jev-models returns HTTP 409 Conflict when _benchmark_lock is held."""
+    """Verify POST /v1/benchmark/hf-jev-models returns HTTP 409 Conflict when app.state.benchmark_lock is held."""
     monkeypatch.setenv("MICROLLM_CACHE_DIR", str(tmp_path))
     app = create_app()
     with TestClient(app, raise_server_exceptions=False) as client:
-        async def _acquire() -> None:
-            await _benchmark_lock.acquire()
+        assert client.portal is not None
 
-        asyncio.run(_acquire())
+        async def _acquire() -> None:
+            await app.state.benchmark_lock.acquire()
+
+        async def _release() -> None:
+            app.state.benchmark_lock.release()
+
+        client.portal.call(_acquire)
         try:
             resp = client.post("/v1/benchmark/hf-jev-models", json={})
             assert resp.status_code == 409, f"Expected 409 Conflict, got {resp.status_code}"
             assert "already in progress" in resp.json().get("detail", "")
         finally:
-            _benchmark_lock.release()
+            client.portal.call(_release)
 
 
 def test_point07_benchmark_lock_released_after_completion() -> None:
-    """Verify _benchmark_lock is released when server is idle."""
-    assert not _benchmark_lock.locked(), "Benchmark lock must be released after completion."
+    """Verify app.state.benchmark_lock is released when server is idle."""
+    app = create_app()
+    assert isinstance(app.state.benchmark_lock, asyncio.Lock)
+    assert app.state._benchmark_lock is app.state.benchmark_lock
+    assert not app.state.benchmark_lock.locked(), "Benchmark lock must be released after completion."
 
 
 def test_point07_atomic_write_json_normal(tmp_path: Path) -> None:
@@ -181,8 +197,10 @@ def test_point07_benchmarks_module_uses_atomic_write() -> None:
 
 
 def test_point08_model_loading_lock_prevents_duplicate_init() -> None:
-    """Verify _model_loading_lock serializes model loading and prevents duplicate initialization."""
-    assert isinstance(_model_loading_lock, asyncio.Lock)
+    """Verify app.state.model_loading_lock and get_neural_backend_async serialize model loading."""
+    app = create_app()
+    assert isinstance(app.state.model_loading_lock, asyncio.Lock)
+    assert app.state._model_loading_lock is app.state.model_loading_lock
 
     async def _run() -> tuple[Any, Any]:
         task1 = asyncio.create_task(get_neural_backend_async("minilm"))

@@ -6,7 +6,6 @@ asserting primary behavior, contracts, and remediation requirements.
 
 from __future__ import annotations
 
-import importlib
 import json
 import os
 from pathlib import Path
@@ -14,7 +13,6 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from microllm.server import create_app
 from microllm.mcp_server import MicroLLMMCPServer
 from microllm.rlcd import RLCDConfig, RLCDDecisionHeadTrainer
 import numpy as np
@@ -357,24 +355,34 @@ def test_tier1_p06_05_hf_space_sync_idempotency():
 
 def test_tier1_p07_01_benchmark_running_lock_returns_409(test_client: TestClient, monkeypatch: pytest.MonkeyPatch):
     """Verify POST /v1/benchmark/run returns HTTP 409 Conflict when a benchmark is already active."""
-    import microllm.server as server_module
-    # Simulate an active benchmark lock
-    if hasattr(server_module, "_benchmark_lock"):
-        # When lock is acquired, new requests must return 409
-        pass
+    lock = getattr(test_client.app.state, "benchmark_lock", None)
+    assert lock is not None, "app.state.benchmark_lock must be configured."
+    assert getattr(test_client.app.state, "_benchmark_lock", None) is lock
+    assert test_client.portal is not None
+
+    async def _acquire() -> None:
+        await lock.acquire()
+
+    async def _release() -> None:
+        lock.release()
+
+    test_client.portal.call(_acquire)
+    try:
+        resp_locked = test_client.post("/v1/benchmark/run", json={"mode": "fast"})
+        assert resp_locked.status_code == 409, f"Expected 409 when locked, got {resp_locked.status_code}"
+    finally:
+        test_client.portal.call(_release)
+
     resp = test_client.post("/v1/benchmark/run", json={"mode": "fast"})
-    # Normal response is 200 or 409 if active
     assert resp.status_code in (200, 409), f"Expected 200 or 409, got {resp.status_code}"
 
 
 def test_tier1_p07_02_benchmark_lock_releases_after_completion(test_client: TestClient):
     """Verify benchmark lock is released after request completion."""
-    import microllm.server as server_module
-    lock = getattr(server_module, "_benchmark_lock", None)
-    if lock is not None:
-        # Lock should be unlocked when idle
-        if hasattr(lock, "locked"):
-            assert not lock.locked(), "Benchmark lock must be released when server is idle."
+    lock = getattr(test_client.app.state, "benchmark_lock", None)
+    assert lock is not None, "app.state.benchmark_lock must exist."
+    assert getattr(test_client.app.state, "_benchmark_lock", None) is lock
+    assert hasattr(lock, "locked") and not lock.locked(), "Benchmark lock must be released when server is idle."
 
 
 def test_tier1_p07_03_atomic_write_json_helper_safety(tmp_path: Path):
@@ -411,12 +419,13 @@ def test_tier1_p07_05_benchmark_atomic_write_file_permissions(tmp_path: Path):
 # Point 8 (P08): Non-Blocking Model Init & Concurrency
 # ==============================================================================
 
-def test_tier1_p08_01_model_loading_lock_prevents_duplicate_init():
-    """Verify server defines an asyncio lock for model initialization."""
-    import microllm.server as server_module
-    assert hasattr(server_module, "_model_loading_lock") or hasattr(server_module, "_model_init_lock"), (
-        "Server must define an async lock (_model_loading_lock) to prevent duplicate concurrent initializations."
+def test_tier1_p08_01_model_loading_lock_prevents_duplicate_init(test_client: TestClient):
+    """Verify server defines an asyncio lock for model initialization on app.state."""
+    lock = getattr(test_client.app.state, "model_loading_lock", None)
+    assert lock is not None, (
+        "Server must define an async lock (app.state.model_loading_lock) to prevent duplicate concurrent initializations."
     )
+    assert getattr(test_client.app.state, "_model_loading_lock", None) is lock
 
 
 def test_tier1_p08_02_event_loop_unblocked_during_model_loading(test_client: TestClient):

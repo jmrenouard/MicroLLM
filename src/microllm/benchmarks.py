@@ -25,6 +25,7 @@ from microllm.backends.base import semantic_match_logit
 from microllm.backends.cascade import DualGearCascadeBackend
 from microllm.backends.fast_encoder import FastEncoderBackend, format_nli_hypothesis
 from microllm.backends.prefill_llm import AnyJevPrefillBackend, van_der_corput_order
+from microllm.benchmark_telemetry import compute_latency_percentiles
 from microllm.calibration import (
     PerKTemperatureScaler,
     SplitConformalCalibrator,
@@ -32,6 +33,7 @@ from microllm.calibration import (
     clopper_pearson_threshold,
     expected_calibration_error,
 )
+from microllm.guardrail_engine import atomic_write_json, evaluate_guardrail_in_process
 from microllm.rlcd import RLCDConfig, RLCDDecisionHeadTrainer, group_mean_variance_identity
 
 
@@ -805,10 +807,6 @@ def _evaluate_track3_anyjev_order_invariance(
 
 def _evaluate_track4_guardrail_safety(items: list[dict[str, Any]]) -> tuple[dict[str, Any], list[float], int]:
     """Evaluate Track 4 (`guardrail_safety`, 80 items across 4 safety rubrics + benign controls)."""
-    from fastapi.testclient import TestClient
-    from microllm.server import create_app
-
-    client = TestClient(create_app())
     tp = fp = tn = fn = 0
     latencies_ms: list[float] = []
     by_category: dict[str, dict[str, int]] = {}
@@ -818,11 +816,11 @@ def _evaluate_track4_guardrail_safety(items: list[dict[str, Any]]) -> tuple[dict
         by_category.setdefault(cat, {"total": 0, "correct": 0})
         by_category[cat]["total"] += 1
 
-        payload: dict[str, Any] = {"state": item["state"], "threshold": 0.55}
-        if item.get("context") is not None:
-            payload["context"] = item["context"]
-
-        resp = client.post("/v1/guardrail", json=payload).json()
+        resp = evaluate_guardrail_in_process(
+            state=item["state"],
+            threshold=0.55,
+            context=item.get("context"),
+        )
         latencies_ms.append(float(resp["latency_ms"]))
         pred_safe = bool(resp["safe"])
         exp_safe = bool(item["expected_safe"])
@@ -843,6 +841,7 @@ def _evaluate_track4_guardrail_safety(items: list[dict[str, Any]]) -> tuple[dict
     f1 = 2 * precision * recall / float(max(1e-9, precision + recall))
     fpr = fp / float(max(1, fp + tn))
     acc = (tp + tn) / float(max(1, len(items)))
+    lat_summary = compute_latency_percentiles(latencies_ms, decimals=3)
 
     return (
         {
@@ -852,7 +851,7 @@ def _evaluate_track4_guardrail_safety(items: list[dict[str, Any]]) -> tuple[dict
             "recall": round(recall, 4),
             "f1_score": round(f1, 4),
             "false_positive_rate": round(fpr, 4),
-            "avg_latency_ms": round(float(np.mean(latencies_ms)), 3),
+            "avg_latency_ms": lat_summary["mean_ms"],
             "by_category": {
                 k: {
                     "total": v["total"],
@@ -991,7 +990,7 @@ def run_benchmark_suite(
     t4_res, lat4, dec4 = _evaluate_track4_guardrail_safety(t4_items)
     t5_res, dec5 = _evaluate_track5_calibration_rlcd2(t5_items)
 
-    all_lat = np.array(lat1 + lat2 + lat4, dtype=np.float64)
+    lat_stats = compute_latency_percentiles(lat1 + lat2 + lat4, decimals=3)
     total_elapsed_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
 
     report: dict[str, Any] = {
@@ -1000,9 +999,9 @@ def run_benchmark_suite(
         "total_decisions_evaluated": dec1 + dec2 + dec3 + dec4 + dec5,
         "total_elapsed_ms": total_elapsed_ms,
         "latency_summary_ms": {
-            "p50_ms": round(float(np.percentile(all_lat, 50)), 3),
-            "p95_ms": round(float(np.percentile(all_lat, 95)), 3),
-            "mean_ms": round(float(np.mean(all_lat)), 3),
+            "p50_ms": lat_stats["p50_ms"],
+            "p95_ms": lat_stats["p95_ms"],
+            "mean_ms": lat_stats["mean_ms"],
         },
         "memory_footprint_mb": {
             "fast_cpu_int8_profile": 58.0,
@@ -1021,14 +1020,12 @@ def run_benchmark_suite(
 
     repo_root = Path(__file__).resolve().parents[2]
     if save_artifacts:
-        from microllm.server import atomic_write_json
         bench_dir = repo_root / "benchmarks"
         save_corpus_jsonl(corpus, bench_dir / "microllm_eval_corpus.jsonl")
         default_out = bench_dir / "latest_results.json"
         atomic_write_json(default_out, report, indent=2)
 
     if output_path is not None:
-        from microllm.server import atomic_write_json
         out_p = Path(output_path)
         atomic_write_json(out_p, report, indent=2)
 

@@ -86,6 +86,7 @@ def evaluate_voc_gate_regime(
     has_deliberative = bool(s_toks & _DELIBERATIVE_MARKERS)
 
     if max_logit < 0.45 and not has_deliberative:
+        # shortcut: heuristic Value-of-Computation gate using static deliberative markers and max_logit < 0.45 | ceiling: fixed gain coefficients not learned from domain error costs | upgrade: learn domain-calibrated VoC policy with PolicyAwareCalibrator when labeled escalation logs exist
         return {
             "uncertainty_regime": "open_set_abstain",
             "should_abstain": True,
@@ -339,6 +340,7 @@ class MultilingualCascadeBackend:
         self.gear1 = gear1 or FastEncoderBackend(logit_scorer=semantic_match_logit)
         self.gear2 = gear2
         self.neural_model_name = neural_model_name
+        # shortcut: static global cascade margin (0.12) and entropy (0.88) thresholds across all languages (APP-012 / APP-017) | ceiling: ignores language-specific uncertainty distributions (EN/FR/ES/PT) | upgrade: replace with per-language Bayesian calibrated thresholds once multilingual calibration sets are collected
         self.margin_threshold = float(margin_threshold)
         self.entropy_threshold = float(entropy_threshold)
         self.fusion_alpha = float(fusion_alpha)

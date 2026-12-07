@@ -35,8 +35,8 @@ def _load_pyproject(path: pathlib.Path) -> dict[str, Any]:
                 "Repository": "https://github.com/jmrenouard/MicroLLM" if "Repository =" in raw else "",
             },
             "scripts": {
-                "microllm": "microllm.server:main" if "microllm =" in raw else "",
-                "micro-jev": "microllm.server:main" if "micro-jev =" in raw else "",
+                "microllm": "microllm.cli:main" if "microllm =" in raw else "",
+                "micro-jev": "microllm.cli:main" if "micro-jev =" in raw else "",
             },
             "classifiers": [line for line in raw.splitlines() if "::" in line],
         }
@@ -60,8 +60,8 @@ def test_pyproject_metadata_for_pypi() -> None:
     assert "Homepage" in project["urls"]
     assert "Repository" in project["urls"]
     assert "scripts" in project
-    assert project["scripts"].get("microllm") == "microllm.server:main"
-    assert project["scripts"].get("micro-jev") == "microllm.server:main"
+    assert project["scripts"].get("microllm") == "microllm.cli:main"
+    assert project["scripts"].get("micro-jev") == "microllm.cli:main"
     assert "classifiers" in project and len(project["classifiers"]) >= 3
 
 

@@ -224,7 +224,9 @@ def test_howto_cli_profiles_scripts_and_guard_benchmark(tmp_path: Path) -> None:
     assert len(profiles) >= 8
 
     cache_dir = tmp_path / "microllm-cache"
-    pull_result = pull_profile("fast-cpu-int8", cache_dir=cache_dir)
+    strict_pull = pull_profile("fast-cpu-int8", cache_dir=cache_dir)
+    assert strict_pull.get("installed") is False
+    pull_result = pull_profile("fast-cpu-int8", cache_dir=cache_dir, allow_synthetic_weights=True)
     assert pull_result.get("profile") == "fast-cpu-int8"
     ver = verify_profile("fast-cpu-int8", cache_dir=cache_dir)
     assert ver.get("verified") is True
@@ -268,10 +270,11 @@ def test_tutorials_have_col0_mermaid_and_zero_ascii_diagrams() -> None:
             f"Tutorial missing column-0 Mermaid block: {tutorial.name}"
         )
 
+    assert not (REPO_ROOT / "LLM_ENGINES_BENCHMARK_AND_COMPARISON.md").exists()
+    assert (DOCS_DIR / "LLM_ENGINES_BENCHMARK_AND_COMPARISON.md").is_file()
     md_files = list(sorted(DOCS_DIR.rglob("*.md"))) + [
         REPO_ROOT / "README.md",
         REPO_ROOT / "BENCHMARKS.md",
-        REPO_ROOT / "LLM_ENGINES_BENCHMARK_AND_COMPARISON.md",
     ]
     for md_file in md_files:
         text = md_file.read_text(encoding="utf-8")

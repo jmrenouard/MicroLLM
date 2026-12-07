@@ -400,8 +400,8 @@ class MicroLLMMCPServer:
         return self.handle_rpc(payload)
 
     def _call_tool(self, tool_name: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
+        from microllm.guardrail_engine import _evaluate_isolated_question
         from microllm.schemas import SystemOneRequest, render_structured_text
-        from microllm.server import _evaluate_isolated_question
 
         if tool_name == "systemone_decide":
             from pydantic import ValidationError
@@ -678,7 +678,7 @@ class MicroLLMMCPServer:
             return router_res
 
         if tool_name == "systemone_guardrail":
-            from microllm.server import evaluate_guardrail_in_process
+            from microllm.guardrail_engine import evaluate_guardrail_in_process
 
             state = arguments.get("state")
             threshold = float(arguments.get("threshold", 0.55))
@@ -695,7 +695,7 @@ class MicroLLMMCPServer:
 
         if tool_name == "systemone_calibrate":
             from pydantic import ValidationError
-            from microllm.server import evaluate_calibration_in_process
+            from microllm.guardrail_engine import evaluate_calibration_in_process
             from microllm.server_models import CalibrateRequest
 
             if not isinstance(arguments, Mapping):

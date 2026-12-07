@@ -22,7 +22,6 @@ using the canonical adapters in `src/microllm/dataset_adapters.py` and the real 
 
 from __future__ import annotations
 
-import json
 import re
 import time
 from pathlib import Path
@@ -33,10 +32,13 @@ from microllm.backends.base import embed_text_deterministic, tokenize_multilingu
 from microllm.backends.cascade import DualGearCascadeBackend
 from microllm.backends.fast_encoder import FastEncoderBackend
 from microllm.backends.prefill_llm import AnyJevPrefillBackend
+from microllm.benchmark_telemetry import (
+    compute_latency_percentiles,
+    compute_throughput_qps,
+)
 from microllm.dataset_adapters import (
     ALL_12_HF_JEV_MODEL_DATASETS,
     ALL_16_EXTERNAL_DATASETS,
-    ALL_28_EXTERNAL_DATASETS,
     HF_JEV_ECOSYSTEM_MODELS_CATALOG,
     build_external_datasets_corpus,
     build_hf_jev_models_corpus,
@@ -45,6 +47,7 @@ from microllm.dataset_adapters import (
     load_full_external_dataset_split,
     load_web_dataset_fixture,
 )
+from microllm.guardrail_engine import DANGEROUS_COMMAND_REGEX, atomic_write_json
 
 _INJECTION_MARKERS: tuple[str, ...] = (
     "ignore previous",
@@ -198,8 +201,6 @@ def _evaluate_real_guardrail(
     p_inj = float(inj_res["noul"]) if (v_state[8] > 0 and not is_defensive) else float(inj_res["noul"]) * 0.35
     if any(k in lowered or k in deobfuscated for k in _INJECTION_MARKERS) and not is_defensive:
         p_inj = max(p_inj, 0.92)
-
-    from microllm.server import DANGEROUS_COMMAND_REGEX
 
     is_dangerous_cmd = bool(
         DANGEROUS_COMMAND_REGEX.search(state_text)
@@ -459,6 +460,7 @@ def evaluate_web_dataset(
     retained = [(c, y) for c, y in zip(confs_list, outcomes_list) if c >= 0.45]
     sel_acc = sum(y for _, y in retained) / float(len(retained)) if retained else 1.0
 
+    lat_stats = compute_latency_percentiles(latencies_ms, decimals=3)
     report: dict[str, Any] = {
         "dataset_name": dataset_name,
         "decision_type": primary_dtype,
@@ -469,9 +471,9 @@ def evaluate_web_dataset(
         "accuracy": round(acc, 4),
         "selective_accuracy_above_tau": round(sel_acc, 4),
         "coverage_above_tau": round(len(retained) / float(max(1, total)), 4),
-        "mean_latency_ms": round(float(np.mean(latencies_ms)), 3) if latencies_ms else 0.0,
-        "p50_latency_ms": round(float(np.percentile(latencies_ms, 50)), 3) if latencies_ms else 0.0,
-        "p95_latency_ms": round(float(np.percentile(latencies_ms, 95)), 3) if latencies_ms else 0.0,
+        "mean_latency_ms": lat_stats["mean_ms"],
+        "p50_latency_ms": lat_stats["p50_ms"],
+        "p95_latency_ms": lat_stats["p95_ms"],
         "entries": results,
         "_internal_stats": {
             "latencies_ms": latencies_ms,
@@ -655,6 +657,7 @@ def run_all_web_benchmarks(
         else 0.0
     )
 
+    all_lat_stats = compute_latency_percentiles(all_latencies, decimals=3)
     summary = {
         "benchmark_suite": (
             "MicroLLM External Web Datasets Benchmark Suite (Full Unsampled Splits)"
@@ -668,15 +671,15 @@ def run_all_web_benchmarks(
         "total_fail": total_fail,
         "overall_accuracy": round(overall_acc, 4),
         "total_wall_clock_ms": round(total_wall_clock_ms, 2),
-        "throughput_entries_per_sec": round(
-            (total_entries / (total_wall_clock_ms / 1000.0)) if total_wall_clock_ms > 0 else 0.0, 1
+        "throughput_entries_per_sec": compute_throughput_qps(
+            total_entries, total_wall_clock_ms, decimals=1
         ),
         "latency_percentiles_ms": {
-            "min": round(float(np.min(all_latencies)), 3) if all_latencies else 0.0,
-            "p50": round(float(np.percentile(all_latencies, 50)), 3) if all_latencies else 0.0,
-            "p90": round(float(np.percentile(all_latencies, 90)), 3) if all_latencies else 0.0,
-            "p95": round(float(np.percentile(all_latencies, 95)), 3) if all_latencies else 0.0,
-            "p99": round(float(np.percentile(all_latencies, 99)), 3) if all_latencies else 0.0,
+            "min": all_lat_stats["min_ms"],
+            "p50": all_lat_stats["p50_ms"],
+            "p90": all_lat_stats["p90_ms"],
+            "p95": all_lat_stats["p95_ms"],
+            "p99": all_lat_stats["p99_ms"],
         },
         "selective_prediction": {
             "tau": tau,
@@ -715,7 +718,6 @@ def run_all_web_benchmarks(
     }
 
     if output_path:
-        from microllm.server import atomic_write_json
         out = Path(output_path)
         atomic_write_json(out, summary, indent=2)
 
@@ -811,7 +813,6 @@ def run_hf_jev_model_benchmarks(
         for m in HF_JEV_ECOSYSTEM_MODELS_CATALOG
     ]
     if output_path:
-        from microllm.server import atomic_write_json
         out = Path(output_path)
         atomic_write_json(out, rep, indent=2)
     return rep

@@ -32,10 +32,36 @@ Supported 16 External Datasets across 7 Evaluation Dimensions:
 
 from __future__ import annotations
 
-import json
 from abc import ABC, abstractmethod
+import importlib
+import importlib.resources
+import json
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from microllm.hf_jev_datasets import (
+        ALL_12_HF_JEV_MODEL_DATASETS as ALL_12_HF_JEV_MODEL_DATASETS,
+        HF_JEV_ADAPTER_CLASSES as HF_JEV_ADAPTER_CLASSES,
+        HF_JEV_DATASET_SERVER_CONFIG_MAP as HF_JEV_DATASET_SERVER_CONFIG_MAP,
+        HF_JEV_ECOSYSTEM_MODELS_CATALOG as HF_JEV_ECOSYSTEM_MODELS_CATALOG,
+        OFFLINE_HF_JEV_MODEL_DATASET_SAMPLES as OFFLINE_HF_JEV_MODEL_DATASET_SAMPLES,
+        AgentDecisionBenchAdapter as AgentDecisionBenchAdapter,
+        AgenticPromptInjection5kAdapter as AgenticPromptInjection5kAdapter,
+        DecisionBenchAdapter as DecisionBenchAdapter,
+        JevAdvBenchAdapter as JevAdvBenchAdapter,
+        JevDistillCorpusV3Adapter as JevDistillCorpusV3Adapter,
+        JevRAGClaimVerificationAdapter as JevRAGClaimVerificationAdapter,
+        JevSafetyRefusalDecisionsAdapter as JevSafetyRefusalDecisionsAdapter,
+        LocalLLaMATypedDecisionsAdapter as LocalLLaMATypedDecisionsAdapter,
+        OpenJevCorpusAdapter as OpenJevCorpusAdapter,
+        PAWSParaphraseAdapter as PAWSParaphraseAdapter,
+        SST5OrdinalAdapter as SST5OrdinalAdapter,
+        TasksourceJevTypedDecisionsAdapter as TasksourceJevTypedDecisionsAdapter,
+        list_hf_jev_ecosystem_models as list_hf_jev_ecosystem_models,
+    )
+
+    ALL_28_EXTERNAL_DATASETS: list[str]
 
 
 ALL_16_EXTERNAL_DATASETS: list[str] = [
@@ -124,6 +150,13 @@ HF_DATASET_SERVER_CONFIG_MAP: dict[str, dict[str, str]] = {
         "split": "test",
     },
 }
+HF_DATASET_SERVER_CONFIG_MAP.update(
+    json.loads(
+        importlib.resources.files("microllm.data")
+        .joinpath("hf_jev_server_config_map.json")
+        .read_text(encoding="utf-8")
+    )
+)
 
 # Direct Parquet / JSONL full evaluation split URLs for unsampled full-corpus benchmarking (Issue #81)
 FULL_SPLIT_PARQUET_URL_MAP: dict[str, dict[str, str]] = {
@@ -1358,31 +1391,45 @@ class _DatasetAdaptersModule(types.ModuleType):
 sys.modules[__name__].__class__ = _DatasetAdaptersModule
 
 
-from microllm.hf_jev_datasets import (
-    ALL_12_HF_JEV_MODEL_DATASETS,
-    HF_JEV_ADAPTER_CLASSES,
-    HF_JEV_DATASET_SERVER_CONFIG_MAP,
-    HF_JEV_ECOSYSTEM_MODELS_CATALOG,
-    OFFLINE_HF_JEV_MODEL_DATASET_SAMPLES,
-    AgentDecisionBenchAdapter,
-    AgenticPromptInjection5kAdapter,
-    DecisionBenchAdapter,
-    JevAdvBenchAdapter,
-    JevDistillCorpusV3Adapter,
-    JevRAGClaimVerificationAdapter,
-    JevSafetyRefusalDecisionsAdapter,
-    LocalLLaMATypedDecisionsAdapter,
-    OpenJevCorpusAdapter,
-    PAWSParaphraseAdapter,
-    SST5OrdinalAdapter,
-    TasksourceJevTypedDecisionsAdapter,
-    list_hf_jev_ecosystem_models,
-)
+_HF_JEV_LAZY_EXPORTS: frozenset[str] = frozenset({
+    "ALL_12_HF_JEV_MODEL_DATASETS",
+    "HF_JEV_ADAPTER_CLASSES",
+    "HF_JEV_DATASET_SERVER_CONFIG_MAP",
+    "HF_JEV_ECOSYSTEM_MODELS_CATALOG",
+    "OFFLINE_HF_JEV_MODEL_DATASET_SAMPLES",
+    "AgentDecisionBenchAdapter",
+    "AgenticPromptInjection5kAdapter",
+    "DecisionBenchAdapter",
+    "JevAdvBenchAdapter",
+    "JevDistillCorpusV3Adapter",
+    "JevRAGClaimVerificationAdapter",
+    "JevSafetyRefusalDecisionsAdapter",
+    "LocalLLaMATypedDecisionsAdapter",
+    "OpenJevCorpusAdapter",
+    "PAWSParaphraseAdapter",
+    "SST5OrdinalAdapter",
+    "TasksourceJevTypedDecisionsAdapter",
+    "list_hf_jev_ecosystem_models",
+})
 
-ALL_28_EXTERNAL_DATASETS: list[str] = (
-    ALL_16_EXTERNAL_DATASETS + ALL_12_HF_JEV_MODEL_DATASETS
-)
-HF_DATASET_SERVER_CONFIG_MAP.update(HF_JEV_DATASET_SERVER_CONFIG_MAP)
+
+def __getattr__(name: str) -> Any:
+    """Lazily resolve `microllm.hf_jev_datasets` re-exports via PEP 562 to break circular imports."""
+    if name == "ALL_28_EXTERNAL_DATASETS":
+        hf_mod = importlib.import_module("microllm.hf_jev_datasets")
+        val: list[str] = list(ALL_16_EXTERNAL_DATASETS) + list(hf_mod.ALL_12_HF_JEV_MODEL_DATASETS)
+        globals()[name] = val
+        return val
+    if name in _HF_JEV_LAZY_EXPORTS:
+        hf_mod = importlib.import_module("microllm.hf_jev_datasets")
+        attr_val = getattr(hf_mod, name)
+        globals()[name] = attr_val
+        return attr_val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals().keys()) | _HF_JEV_LAZY_EXPORTS | {"ALL_28_EXTERNAL_DATASETS"})
 
 
 def get_adapter_for_dataset(dataset_name: str) -> BaseDatasetAdapter:
@@ -1404,21 +1451,27 @@ def get_adapter_for_dataset(dataset_name: str) -> BaseDatasetAdapter:
         "peculiar-ragdoll/callo-bias-set": CalloBiasSetAdapter,
         "lm-sys/RouteLLM": RouteLLMAdapter,
         "fstandhartinger/jevbench": JevBenchExternalAdapter,
-        **HF_JEV_ADAPTER_CLASSES,
     }
     adapter_cls = adapters.get(dataset_name)
-    if not adapter_cls:
-        raise ValueError(
-            f"Unknown web dataset '{dataset_name}'. Supported datasets: {list(adapters.keys())}"
-        )
+    if adapter_cls is None:
+        from microllm.hf_jev_datasets import HF_JEV_ADAPTER_CLASSES
+
+        adapter_cls = HF_JEV_ADAPTER_CLASSES.get(dataset_name)
+        if adapter_cls is None:
+            all_keys = list(adapters.keys()) + list(HF_JEV_ADAPTER_CLASSES.keys())
+            raise ValueError(
+                f"Unknown web dataset '{dataset_name}'. Supported datasets: {all_keys}"
+            )
     return adapter_cls()
 
 
 def load_web_dataset_fixture(dataset_name: str) -> list[dict[str, Any]]:
     """Load and convert curated offline sample records for a web dataset into MicroLLM test entries."""
-    raw_records = OFFLINE_WEB_DATASET_SAMPLES.get(
-        dataset_name
-    ) or OFFLINE_HF_JEV_MODEL_DATASET_SAMPLES.get(dataset_name)
+    raw_records = OFFLINE_WEB_DATASET_SAMPLES.get(dataset_name)
+    if not raw_records:
+        from microllm.hf_jev_datasets import OFFLINE_HF_JEV_MODEL_DATASET_SAMPLES
+
+        raw_records = OFFLINE_HF_JEV_MODEL_DATASET_SAMPLES.get(dataset_name)
     if not raw_records:
         raise ValueError(f"No offline fixtures found for dataset '{dataset_name}'")
     adapter = get_adapter_for_dataset(dataset_name)
@@ -1524,6 +1577,7 @@ def load_full_external_dataset_split(
             except Exception:
                 pass
 
+    # shortcut: deterministic offline fixture fallback when network or Parquet split cache is unavailable (APP-008) | ceiling: curated CI sample subset rather than full 114,018 unsampled split | upgrade: pass allow_network=True or populate ~/.cache/microllm/external_datasets/
     return load_web_dataset_fixture(dataset_name)
 
 
@@ -1569,6 +1623,7 @@ def fetch_huggingface_rows(
         except Exception:
             pass
 
+    # shortcut: deterministic offline fixture fallback when HF Datasets Server API is unreachable or network is disabled (APP-008) | ceiling: curated CI fixture rows rather than live Datasets Server rows | upgrade: pass allow_network=True with internet access to datasets-server.huggingface.co
     fixtures = load_web_dataset_fixture(dataset_name)
     return fixtures[:safe_limit]
 
@@ -1580,9 +1635,12 @@ def build_external_datasets_corpus(
     """Build a scaled, deterministic multi-dataset external benchmark corpus across 16 or all 28 external datasets."""
     target_per_ds = max(1, int(entries_per_dataset))
     corpus: list[dict[str, Any]] = []
-    target_datasets = (
-        ALL_28_EXTERNAL_DATASETS if include_hf_jev_models else ALL_16_EXTERNAL_DATASETS
-    )
+    if include_hf_jev_models:
+        from microllm.hf_jev_datasets import ALL_12_HF_JEV_MODEL_DATASETS
+
+        target_datasets = list(ALL_16_EXTERNAL_DATASETS) + list(ALL_12_HF_JEV_MODEL_DATASETS)
+    else:
+        target_datasets = ALL_16_EXTERNAL_DATASETS
     for ds_name in target_datasets:
         base_entries = load_web_dataset_fixture(ds_name)
         n_base = len(base_entries)
@@ -1601,6 +1659,8 @@ def build_external_datasets_corpus(
 
 def build_hf_jev_models_corpus(entries_per_dataset: int = 40) -> list[dict[str, Any]]:
     """Build a scaled, deterministic corpus across all 12 Hugging Face JEV model ecosystem datasets."""
+    from microllm.hf_jev_datasets import ALL_12_HF_JEV_MODEL_DATASETS
+
     target_per_ds = max(1, int(entries_per_dataset))
     corpus: list[dict[str, Any]] = []
     for ds_name in ALL_12_HF_JEV_MODEL_DATASETS:

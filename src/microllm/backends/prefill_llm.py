@@ -13,10 +13,13 @@ Implements the four core mechanisms of Nokia Applied Research's AnyJev Technical
 
 from __future__ import annotations
 
+import logging
 import math
 import time
 from typing import Any, Callable, Mapping
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 from microllm.backends.base import semantic_match_logit
 from microllm.backends.fast_encoder import format_nli_hypothesis
@@ -175,12 +178,14 @@ def l0_circular_rotation_readout(
     masses: list[float] = []
     passes_used = 0
     early_stopped = False
+    any_fallback = bool(getattr(slot_scorer, "fallback_simulated", False))
     eps = 1e-12
 
     for pass_idx, shift in enumerate(schedule):
         # Circular shift: slot j holds option (j + shift) % k
         perm = [(j + shift) % k for j in range(k)]
         slot_probs, mass = slot_scorer(perm)
+        any_fallback = any_fallback or bool(getattr(slot_scorer, "fallback_simulated", False))
         masses.append(float(mass))
         passes_used = pass_idx + 1
 
@@ -211,6 +216,7 @@ def l0_circular_rotation_readout(
         "passes_used": passes_used,
         "early_stopped": early_stopped,
         "mean_answer_mass": float(np.mean(masses)) if masses else 1.0,
+        "fallback_simulated": any_fallback,
     }
 
 
@@ -220,12 +226,14 @@ def create_openai_logprobs_slot_scorer(
     api_key: str = "local",
     timeout: float = 5.0,
     http_client: Any = None,
+    allow_offline_fallback: bool = False,
 ) -> Callable[[str, str, list[str], Mapping[str, str | None]], Callable[[list[int]], tuple[np.ndarray, float]]]:
     """Create an AnyJev L0 slot-scorer factory backed by an OpenAI-compatible `/v1/chat/completions` endpoint (`APP-002`).
 
     Compatible with `vLLM`, `Ollama`, `LM Studio`, and `llama-server --v1` supporting `logprobs=True`
-    and `top_logprobs`. Falls back gracefully to deterministic semantic scoring if the local endpoint
-    is unreachable.
+    and `top_logprobs`. Raises `RuntimeError` by default if the endpoint is unreachable or returns
+    invalid logprobs (`allow_offline_fallback=False`); when `allow_offline_fallback=True`, falls
+    back to deterministic semantic scoring and sets `fallback_simulated = True` on the scorer.
     """
     import httpx
 
@@ -266,6 +274,7 @@ def create_openai_logprobs_slot_scorer(
                 "top_logprobs": min(20, max(5, k + 5)),
             }
             headers = {"Authorization": f"Bearer {api_key}"}
+            failure_reason = "empty or unparseable logprobs"
             try:
                 if http_client is not None:
                     resp = http_client.post(f"{clean_url}/chat/completions", json=payload, headers=headers)
@@ -292,24 +301,38 @@ def create_openai_logprobs_slot_scorer(
                             else:
                                 # Per AnyJev §4.1: sum probability mass across surface token variants ("A", " A", "a")
                                 token_logprobs[tok] = float(np.logaddexp(token_logprobs[tok], lp))
-                        slot_logits = np.array(
-                            [token_logprobs.get(slot_letters[j], -10.0) for j in range(k)],
-                            dtype=np.float64,
-                        )
-                        all_lps = np.array([float(e.get("logprob", -12.0)) for e in content_lp], dtype=np.float64)
-                        mass = float(np.sum(np.exp(slot_logits)) / max(1e-9, float(np.sum(np.exp(all_lps)))))
-                        shifted = slot_logits - np.max(slot_logits)
-                        probs = np.exp(shifted) / np.sum(np.exp(shifted))
-                        return probs, float(np.clip(mass, 0.01, 1.0))
-            except Exception:
-                pass
+                        if token_logprobs:
+                            slot_logits = np.array(
+                                [token_logprobs.get(slot_letters[j], -10.0) for j in range(k)],
+                                dtype=np.float64,
+                            )
+                            all_lps = np.array([float(e.get("logprob", -12.0)) for e in content_lp], dtype=np.float64)
+                            mass = float(np.sum(np.exp(slot_logits)) / max(1e-9, float(np.sum(np.exp(all_lps)))))
+                            shifted = slot_logits - np.max(slot_logits)
+                            probs = np.exp(shifted) / np.sum(np.exp(shifted))
+                            return probs, float(np.clip(mass, 0.01, 1.0))
+                        failure_reason = "HTTP 200 contained no valid token logprobs"
+                    else:
+                        failure_reason = "HTTP 200 returned empty top_logprobs"
+                else:
+                    failure_reason = f"HTTP {resp.status_code}"
+            except Exception as exc:
+                failure_reason = f"{type(exc).__name__}: {exc}"
+                logger.warning("OpenAI-compatible SLM request to %s failed: %s", clean_url, failure_reason)
 
-            # Graceful fallback when local SLM server is offline
+            if not allow_offline_fallback:
+                raise RuntimeError(
+                    f"SLM endpoint {clean_url} unreachable or returned invalid logprobs: {failure_reason}"
+                )
+
+            # shortcut: simulated offline fallback logits when OpenAI-compatible SLM endpoint is unreachable | ceiling: deterministic lexical proxy without live prefill logprobs | upgrade: start local vLLM/Ollama/llama.cpp server or keep allow_offline_fallback=False
+            setattr(_score_perm, "fallback_simulated", True)
             logits = np.array([fallback_scores[perm[j]] + slot_bias[j] for j in range(k)], dtype=np.float64)
             shifted = logits - np.max(logits)
             probs = np.exp(shifted) / np.sum(np.exp(shifted))
             return probs, 0.95
 
+        setattr(_score_perm, "fallback_simulated", False)
         return _score_perm
 
     return _factory
@@ -319,6 +342,7 @@ def create_llamacpp_slot_scorer(
     base_url: str = "http://127.0.0.1:8080",
     timeout: float = 5.0,
     http_client: Any = None,
+    allow_offline_fallback: bool = False,
 ) -> Callable[[str, str, list[str], Mapping[str, str | None]], Callable[[list[int]], tuple[np.ndarray, float]]]:
     """Create an AnyJev L0 slot-scorer factory backed by `llama.cpp` (`llama-server` `/completion`) (`APP-002`)."""
     import httpx
@@ -357,6 +381,7 @@ def create_llamacpp_slot_scorer(
                 "temperature": 0.0,
                 "n_probs": max(16, k + 8),
             }
+            failure_reason = "empty or unparseable completion_probabilities"
             try:
                 if http_client is not None:
                     resp = http_client.post(f"{clean_url}/completion", json=payload)
@@ -386,14 +411,28 @@ def create_llamacpp_slot_scorer(
                             mass = float(np.sum(slot_p) / max(1e-9, sum(token_probs.values())))
                             slot_p /= np.sum(slot_p)
                             return slot_p, float(np.clip(mass, 0.01, 1.0))
-            except Exception:
-                pass
+                        failure_reason = "HTTP 200 contained no valid token probabilities"
+                    else:
+                        failure_reason = "HTTP 200 returned empty completion_probabilities"
+                else:
+                    failure_reason = f"HTTP {resp.status_code}"
+            except Exception as exc:
+                failure_reason = f"{type(exc).__name__}: {exc}"
+                logger.warning("llama.cpp SLM request to %s failed: %s", clean_url, failure_reason)
 
+            if not allow_offline_fallback:
+                raise RuntimeError(
+                    f"SLM endpoint {clean_url} unreachable or returned invalid logprobs: {failure_reason}"
+                )
+
+            # shortcut: simulated offline fallback logits when llama.cpp SLM endpoint is unreachable | ceiling: deterministic lexical proxy without live completion probabilities | upgrade: start local llama-server or keep allow_offline_fallback=False
+            setattr(_score_perm, "fallback_simulated", True)
             logits = np.array([fallback_scores[perm[j]] + slot_bias[j] for j in range(k)], dtype=np.float64)
             shifted = logits - np.max(logits)
             probs = np.exp(shifted) / np.sum(np.exp(shifted))
             return probs, 0.95
 
+        setattr(_score_perm, "fallback_simulated", False)
         return _score_perm
 
     return _factory
@@ -416,6 +455,12 @@ class AnyJevPrefillBackend:
             Callable[[list[int]], tuple[np.ndarray, float]],
         ]
         | None = None,
+        allow_offline_fallback: bool = False,
+        slot_scorer: Callable[
+            [str, str, list[str], Mapping[str, str | None]],
+            Callable[[list[int]], tuple[np.ndarray, float]],
+        ]
+        | None = None,
     ) -> None:
         import os
 
@@ -424,16 +469,29 @@ class AnyJevPrefillBackend:
         self.empirical_prior = empirical_prior
         self.prior_alpha = float(prior_alpha)
         self.logit_scorer = logit_scorer
+        self.allow_offline_fallback = bool(allow_offline_fallback)
+        if slot_scorer_factory is None and slot_scorer is not None:
+            slot_scorer_factory = slot_scorer
         if slot_scorer_factory is None:
             env_slm_url = os.environ.get("MICROLLM_SLM_BASE_URL", "").strip()
             env_slm_model = os.environ.get("MICROLLM_SLM_MODEL", "qwen2.5:0.5b").strip()
+            env_fallback = (
+                os.environ.get("MICROLLM_SLM_ALLOW_OFFLINE_FALLBACK", "").strip().lower()
+                in ("1", "true")
+            )
+            eff_fallback = self.allow_offline_fallback or env_fallback
             if env_slm_url:
                 if env_slm_url.rstrip("/").endswith("/v1") or ":11434" in env_slm_url or ":8000" in env_slm_url:
                     slot_scorer_factory = create_openai_logprobs_slot_scorer(
-                        base_url=env_slm_url, model=env_slm_model
+                        base_url=env_slm_url,
+                        model=env_slm_model,
+                        allow_offline_fallback=eff_fallback,
                     )
                 else:
-                    slot_scorer_factory = create_llamacpp_slot_scorer(base_url=env_slm_url)
+                    slot_scorer_factory = create_llamacpp_slot_scorer(
+                        base_url=env_slm_url,
+                        allow_offline_fallback=eff_fallback,
+                    )
         self.slot_scorer_factory = slot_scorer_factory
 
     def _prefill_score_options(
@@ -453,6 +511,7 @@ class AnyJevPrefillBackend:
             keys = caller_keys
 
         k = len(keys)
+        slot_scorer: Callable[[list[int]], tuple[np.ndarray, float]]
         if self.slot_scorer_factory is not None:
             slot_scorer = self.slot_scorer_factory(state_text, instructions_text, keys, options)
         else:
@@ -466,11 +525,11 @@ class AnyJevPrefillBackend:
                 ],
                 dtype=np.float64,
             )
-            # Simulate realistic prefill slot bias (slots 0/1 have positive prior in causal attention)
+            # shortcut: in-process prefill slot-bias simulation when no external SLM slot_scorer_factory is configured | ceiling: relies on semantic_match_logit + synthetic slot bias rather than live LLM logprobs | upgrade: pass slot_scorer_factory or set MICROLLM_SLM_BASE_URL
             slot_bias = np.linspace(0.35, -0.35, k)
             bg_logits = np.full(8, -7.5, dtype=np.float64)
 
-            def slot_scorer(perm: list[int]) -> tuple[np.ndarray, float]:
+            def _sim_slot_scorer(perm: list[int]) -> tuple[np.ndarray, float]:
                 logits = np.array([base_scores[perm[j]] + slot_bias[j] for j in range(k)], dtype=np.float64)
                 full_vocab = np.concatenate([logits, bg_logits])
                 mass = compute_answer_mass(full_vocab, list(range(k)))
@@ -478,7 +537,12 @@ class AnyJevPrefillBackend:
                 probs = np.exp(shifted) / np.sum(np.exp(shifted))
                 return probs, mass
 
+            slot_scorer = _sim_slot_scorer
+
         ro_res = l0_circular_rotation_readout(k, slot_scorer, tau=self.tau, min_passes=min(2, k))
+        fallback_triggered = bool(ro_res.get("fallback_simulated", False)) or bool(
+            getattr(slot_scorer, "fallback_simulated", False)
+        )
         p_arr = ro_res["probabilities"]
 
         if self.empirical_prior is not None:
@@ -495,13 +559,15 @@ class AnyJevPrefillBackend:
         canonical_map = {keys[i]: float(p_arr[i]) for i in range(k)}
         ordered_raw = {key: canonical_map[key] for key in caller_keys}
         prob_map = sanitize_and_normalize_probabilities(ordered_raw)
-        meta = {
+        meta: dict[str, Any] = {
             "passes_used": ro_res["passes_used"],
             "early_stopped": ro_res["early_stopped"],
             "log_odds_margin": round(ro_res["margin"], 4),
             "answer_mass": round(ro_res["mean_answer_mass"], 4),
             "answer_mass_gate_passed": bool(ro_res["mean_answer_mass"] >= 0.15),
         }
+        if fallback_triggered:
+            meta["fallback_simulated"] = True
         return prob_map, meta
 
     def evaluate_noul(
@@ -550,13 +616,16 @@ class AnyJevPrefillBackend:
             if s_toks & neg_markers:
                 p_true = max(0.01, p_true * 0.35)
         latency_ms = (time.perf_counter() - t0) * 1000.0
-        return {
+        result: dict[str, Any] = {
             "type": "noul",
             "noul": float(max(0.001, min(0.999, p_true))),
             "x_latency_ms": round(latency_ms, 3),
             "x_gear_used": "gear2_anyjev_l0",
             "x_l0_meta": meta,
         }
+        if meta.get("fallback_simulated"):
+            result["x_fallback_simulated"] = True
+        return result
 
     def evaluate_choice(
         self,
@@ -567,20 +636,24 @@ class AnyJevPrefillBackend:
         """Evaluate `choice` with AnyJev L0 circular rotations and StartLux tournament (>25 options)."""
         t0 = time.perf_counter()
         last_meta: dict[str, Any] = {}
+        any_fallback = False
 
         def _chunk_fn(chunk: dict[str, str | None]) -> dict[str, float]:
-            nonlocal last_meta
+            nonlocal last_meta, any_fallback
             p_map, m = self._prefill_score_options(
                 state, instructions, chunk, canonicalize_order=True
             )
+            any_fallback = any_fallback or bool(m.get("fallback_simulated", False))
             last_meta = m
             return p_map
 
         probs = run_hierarchical_tournament(options, chunk_scorer=_chunk_fn, chunk_size=25, top_m=3)
+        if any_fallback:
+            last_meta["fallback_simulated"] = True
         best = max(probs, key=lambda key: probs[key])
         conf = choice_confidence(probs)
         latency_ms = (time.perf_counter() - t0) * 1000.0
-        return {
+        result: dict[str, Any] = {
             "type": "choice",
             "choice": best,
             "probabilities": probs,
@@ -589,6 +662,9 @@ class AnyJevPrefillBackend:
             "x_gear_used": "gear2_anyjev_l0",
             "x_l0_meta": last_meta,
         }
+        if any_fallback:
+            result["x_fallback_simulated"] = True
+        return result
 
     def evaluate_score(
         self,
@@ -605,7 +681,7 @@ class AnyJevPrefillBackend:
         exp_val = score_expectation(probs)
         conf = score_confidence(probs)
         latency_ms = (time.perf_counter() - t0) * 1000.0
-        return {
+        result: dict[str, Any] = {
             "type": "score",
             "score": exp_val,
             "probabilities": probs,
@@ -614,6 +690,9 @@ class AnyJevPrefillBackend:
             "x_gear_used": "gear2_anyjev_l0",
             "x_l0_meta": meta,
         }
+        if meta.get("fallback_simulated"):
+            result["x_fallback_simulated"] = True
+        return result
 
     def evaluate_multi(
         self,
@@ -625,22 +704,24 @@ class AnyJevPrefillBackend:
         """Evaluate an independent multi-label `multi` question using 2-pass L0 rotation per label."""
         t0 = time.perf_counter()
         probs: dict[str, float] = {}
+        any_fallback = False
         for key in sorted(options.keys()):
             desc = options[key]
             pos_desc = desc or f"Applies to {key}"
-            p_pair, _ = self._prefill_score_options(
+            p_pair, m = self._prefill_score_options(
                 state,
                 instructions,
                 {"true": f"{key}: {pos_desc}", "false": "None, unrelated, does not apply"},
                 canonicalize_order=True,
             )
+            any_fallback = any_fallback or bool(m.get("fallback_simulated", False))
             probs[key] = round(float(max(0.001, min(0.999, p_pair["true"]))), 6)
 
         ordered_probs = {k: probs[k] for k in options.keys()}
         selected = [k for k, p in ordered_probs.items() if p >= float(threshold)]
         conf = multi_confidence(ordered_probs)
         latency_ms = (time.perf_counter() - t0) * 1000.0
-        return {
+        result: dict[str, Any] = {
             "type": "multi",
             "labels": selected,
             "probabilities": ordered_probs,
@@ -648,4 +729,7 @@ class AnyJevPrefillBackend:
             "x_latency_ms": round(latency_ms, 3),
             "x_gear_used": "gear2_anyjev_l0",
         }
+        if any_fallback:
+            result["x_fallback_simulated"] = True
+        return result
 

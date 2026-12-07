@@ -721,7 +721,7 @@ def test_docs_publish_workflow_triggers_permissions_build_and_sftp_deploy() -> N
         "README.md",
         "BENCHMARKS.md",
         "CHANGELOG.md",
-        "LLM_ENGINES_BENCHMARK_AND_COMPARISON.md",
+        "docs/LLM_ENGINES_BENCHMARK_AND_COMPARISON.md",
         ".vale.ini",
         ".markdownlint.json",
         "scripts/mkdocs_hooks.py",

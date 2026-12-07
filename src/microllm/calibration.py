@@ -133,6 +133,7 @@ class PerKTemperatureScaler:
             return float(self.temperatures_by_k[sorted_ks[-1]])
 
         log_k = math.log(max(1, k))
+        # shortcut: log-K linear interpolation and endpoint clamping for unseen cardinalities K | ceiling: assumes smooth temperature scaling across log(K) without per-K held-out validation | upgrade: call PerKTemperatureScaler.fit_k() on held-out logits for target K
         for idx in range(len(sorted_ks) - 1):
             k_low, k_high = sorted_ks[idx], sorted_ks[idx + 1]
             if k_low <= k <= k_high:
@@ -281,6 +282,7 @@ class SplitConformalCalibrator:
             mask = y == k
             n_k = int(np.sum(mask))
             if n_k < 3:
+                # shortcut: fall back to global conformal q_hat when class sample count n_k < 3 in fit_mondrian | ceiling: loses class-conditional coverage specificity on rare classes | upgrade: collect >= 30 labeled calibration samples per class for Mondrian quantiles
                 per_class[k] = global_q
             else:
                 scores_k = 1.0 - p[mask, k]
@@ -352,6 +354,7 @@ def clopper_pearson_threshold(
     if n == 0:
         return {"threshold": 1.0, "coverage": 0.0, "empirical_risk": 0.0, "upper_risk_bound": 1.0}
 
+    # shortcut: single-split Clopper-Pearson threshold search over 100 quantiles for compact N < 50 payloads (APP-010) | ceiling: same-split selection multiplicity bias on bound tightness | upgrade: use clopper_pearson_split_certificate() in research_challenge.py when N >= 150 samples are available
     candidates = np.unique(np.quantile(conf, np.linspace(0.0, 0.98, 100)))
     best = {"threshold": 1.0, "coverage": 0.0, "empirical_risk": 0.0, "upper_risk_bound": 1.0}
 

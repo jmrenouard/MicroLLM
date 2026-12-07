@@ -5,12 +5,15 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import logging
 import math
 from pathlib import Path
 import re
 import threading
 from typing import Any, Callable, Mapping, Protocol
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 
 class DecisionBackend(Protocol):
@@ -141,6 +144,7 @@ def _embed_array_cached(clean: str, dim: int = 256) -> np.ndarray:
         return vec
 
     tokens = _tokenize_multilingual_cached(clean)
+    # shortcut: 256-D deterministic BLAKE2b word/3-gram + 16 concept-cluster embedding (APP-001) | ceiling: bag-of-concepts without transformer self-attention | upgrade: configure MICROLLM_HF_MODEL or load an ONNX NLI cross-encoder via load_profile_scorer()
     # 1. Word and character 3-gram feature hashing into slots [16..dim-1]
     n_hash_slots = dim - 16
     for tok in tokens:
@@ -172,10 +176,13 @@ def _embed_array_cached(clean: str, dim: int = 256) -> np.ndarray:
     return vec
 
 
-@functools.lru_cache(maxsize=8192)
 def _embed_text_cached(clean: str, dim: int = 256) -> tuple[float, ...]:
-    """LRU-cached deterministic embedding computation as immutable tuple (IDEA-012)."""
+    """Return tuple view of the single read-only `_embed_array_cached` LRU entry."""
     return tuple(float(x) for x in _embed_array_cached(clean, dim))
+
+
+_embed_text_cached.cache_info = _embed_array_cached.cache_info  # type: ignore[attr-defined]
+_embed_text_cached.cache_clear = _embed_array_cached.cache_clear  # type: ignore[attr-defined]
 
 
 def embed_text_deterministic(text: str, dim: int = 256) -> np.ndarray:
@@ -274,6 +281,7 @@ def _semantic_match_logit_cached(
                 _base_semantic_match_logit(cl, q_clean, c_clean) for cl in clauses
             )
             if max_clause_logit > global_logit:
+                # shortcut: Gear-1 clause-salient max-pooling 0.25*global + 0.75*max_clause over regex-split clauses (APP-011) | ceiling: heuristic clause weights without cross-attention | upgrade: pass clause_salient=False or route ambiguous spans to Gear-2 / ONNX cross-encoder
                 return float(0.25 * global_logit + 0.75 * max_clause_logit)
     return global_logit
 
@@ -532,6 +540,7 @@ def create_hf_zero_shot_scorer(
             logits = model(**inputs).logits[0]
         return float(logits[entail_idx].item())
 
+    setattr(_score, "is_neural_cross_encoder", True)
     return _score
 
 
@@ -574,6 +583,8 @@ def resolve_nli_entailment_idx(
     tokenizer_name: str | None = None,
     revision: str = "main",
     explicit_idx: int | None = None,
+    *,
+    strict: bool = True,
 ) -> int:
     """Dynamically resolve the entailment class index for NLI ONNX models.
 
@@ -585,7 +596,7 @@ def resolve_nli_entailment_idx(
     5. Model family heuristics:
        - Moritz Laurer / XNLI / MiniLM / mDeBERTa models -> index 0
        - RoBERTa / BART / classic MNLI models -> index 2
-    6. Backward-compatible fallback -> index -1
+    6. Strict failure (`ValueError` when `strict=True`) or legacy fallback `-1` when `strict=False`.
     """
     if explicit_idx is not None:
         return int(explicit_idx)
@@ -598,8 +609,8 @@ def resolve_nli_entailment_idx(
             if "entailment_idx" in cust:
                 try:
                     return int(cust["entailment_idx"])
-                except (ValueError, TypeError):
-                    pass
+                except (ValueError, TypeError) as exc:
+                    logger.debug("Invalid entailment_idx in ONNX metadata: %s", exc)
             for key in ("id2label", "label2id", "labels"):
                 if key in cust:
                     try:
@@ -609,10 +620,16 @@ def resolve_nli_entailment_idx(
                             idx = _find_entailment_from_mapping(parsed)
                             if idx is not None:
                                 return idx
-                    except Exception:
+                    except (
+                        json.JSONDecodeError,
+                        TypeError,
+                        ValueError,
+                        AttributeError,
+                    ) as exc:
+                        logger.debug("Failed parsing ONNX metadata key '%s': %s", key, exc)
                         continue
-        except Exception:
-            pass
+        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+            logger.debug("Failed inspecting ONNX session modelmeta: %s", exc)
 
     # 2. Inspect local configuration files adjacent to onnx_path
     if onnx_path is not None:
@@ -630,26 +647,34 @@ def resolve_nli_entailment_idx(
             if c.is_file():
                 try:
                     data = json.loads(c.read_text(encoding="utf-8"))
-                    mapping = data.get("label2id") or data.get("id2label")
-                    if isinstance(mapping, Mapping):
-                        idx = _find_entailment_from_mapping(mapping)
-                        if idx is not None:
-                            return idx
-                except Exception:
-                    pass
+                    if isinstance(data, Mapping):
+                        mapping = data.get("label2id") or data.get("id2label")
+                        if isinstance(mapping, Mapping):
+                            idx = _find_entailment_from_mapping(mapping)
+                            if idx is not None:
+                                return idx
+                except (
+                    json.JSONDecodeError,
+                    OSError,
+                    UnicodeDecodeError,
+                    ValueError,
+                    TypeError,
+                ) as exc:
+                    logger.debug("Failed reading adjacent NLI config %s: %s", c, exc)
 
     # 3. Inspect Hugging Face AutoConfig if available
     if tokenizer_name:
         try:
             from transformers import AutoConfig
+
             cfg = AutoConfig.from_pretrained(tokenizer_name, revision=revision)
             mapping = getattr(cfg, "label2id", None) or getattr(cfg, "id2label", None)
             if isinstance(mapping, Mapping):
                 idx = _find_entailment_from_mapping(mapping)
                 if idx is not None:
                     return idx
-        except Exception:
-            pass
+        except (ImportError, OSError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
+            logger.debug("AutoConfig resolution skipped for '%s': %s", tokenizer_name, exc)
 
     # 4. Model family heuristics
     name_str = f"{tokenizer_name or ''} {onnx_path or ''}".lower()
@@ -658,7 +683,13 @@ def resolve_nli_entailment_idx(
     if any(sig in name_str for sig in ("roberta", "bart", "classic", "bert-large", "bert-base", "uncased-mnli", "matsubara")):
         return 2
 
-    # 5. Backward-compatible fallback for unclassified legacy test mocks
+    # 5. Strict rejection vs explicit legacy fallback
+    if strict:
+        raise ValueError(
+            f"Unable to resolve NLI entailment index for onnx_path={onnx_path!r}, "
+            f"tokenizer_name={tokenizer_name!r}. Pass explicit_idx=<int> or id2label/label2id metadata."
+        )
+    # shortcut: return -1 for unrecognized NLI models when strict=False | ceiling: assumes entailment is last logit slot if 3-class | upgrade: pass explicit_idx or id2label/label2id metadata and keep strict=True
     return -1
 
 
@@ -702,6 +733,7 @@ def create_onnx_nli_scorer(
         tokenizer_name=tokenizer_name,
         revision=revision,
         explicit_idx=entailment_idx,
+        strict=True,
     )
 
     def _score(state_text: str, query_text: str, candidate_text: str) -> float:
@@ -720,6 +752,7 @@ def create_onnx_nli_scorer(
         return float(flat[idx])
 
     setattr(_score, "entailment_idx", resolved_entail_idx)
+    setattr(_score, "is_neural_cross_encoder", True)
     return _score
 
 
@@ -756,8 +789,8 @@ def create_hybrid_fast_path_scorer(
         l3 = semantic_match_logit(s_text, q_text, f"Category — {c_text}", clause_salient=True)
         base_deep = (l1 + l2 + l3) / 3.0
         if w_deq is not None and w_deq.ndim == 2 and w_deq.shape[0] == 256:
-            vs = np.asarray(_embed_text_cached(s_text.lower().strip(), 256), dtype=np.float64)
-            vc = np.asarray(_embed_text_cached(c_text.lower().strip(), 256), dtype=np.float64)
+            vs = _embed_array_cached(s_text.lower().strip(), 256)
+            vc = _embed_array_cached(c_text.lower().strip(), 256)
             ps = vs @ w_deq
             pc = vc @ w_deq
             norm_p = float(np.linalg.norm(ps) * np.linalg.norm(pc))
@@ -819,7 +852,7 @@ class VerdictMQMultiQuestionCache:
             if not s_clean:
                 entry = {
                     "clean": "",
-                    "embedding": _embed_text_cached("", 256),
+                    "embedding": _embed_array_cached("", 256),
                     "tokens": frozenset(),
                     "clauses": (),
                     "clause_embeddings": (),
@@ -838,11 +871,11 @@ class VerdictMQMultiQuestionCache:
                 )
             )
             clause_embeddings = (
-                tuple(_embed_text_cached(cl, 256) for cl in clauses) if needs_clause_pooling else ()
+                tuple(_embed_array_cached(cl, 256) for cl in clauses) if needs_clause_pooling else ()
             )
             entry = {
                 "clean": s_clean,
-                "embedding": _embed_text_cached(s_clean, 256),
+                "embedding": _embed_array_cached(s_clean, 256),
                 "tokens": _tokenize_set_cached(s_clean),
                 "clauses": clauses,
                 "clause_embeddings": clause_embeddings,

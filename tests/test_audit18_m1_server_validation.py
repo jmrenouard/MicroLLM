@@ -10,9 +10,7 @@ Covers Audit Points 1, 2, 3, 4, 5 (Features F01, F02, F03, F04, F05):
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
-from typing import Any
 from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
@@ -21,13 +19,11 @@ from pydantic import ValidationError
 from microllm.mcp_server import MicroLLMMCPServer
 from microllm.server import (
     create_app,
-    evaluate_calibration_in_process,
     resolve_assets_dir,
     resolve_benchmark_path,
     resolve_docs_file,
     resolve_papers_dir,
     resolve_repo_root,
-    run_rlcd_experiment_in_process,
 )
 from microllm.server_models import (
     CalibrateRequest,
@@ -150,6 +146,19 @@ def test_post_profiles_pull_ignores_client_path_and_uses_cache_env(
     app = create_app()
     client = TestClient(app)
 
+    # Strict default without allow_synthetic_weights leaves installed=False and ignores cache_dir
+    strict_resp = client.post(
+        "/v1/profiles/pull",
+        json={
+            "profile": "fast-cpu-int8",
+            "cache_dir": str(unauthorized_dir),
+            "download_weights": False,
+        },
+    )
+    assert strict_resp.status_code == 200
+    assert strict_resp.json()["installed"] is False
+    assert not unauthorized_dir.exists(), "Arbitrary client path must not be created."
+
     # Sending cache_dir in JSON should be ignored (or discarded by schema) and NOT create unauthorized_dir
     resp = client.post(
         "/v1/profiles/pull",
@@ -157,6 +166,7 @@ def test_post_profiles_pull_ignores_client_path_and_uses_cache_env(
             "profile": "fast-cpu-int8",
             "cache_dir": str(unauthorized_dir),
             "download_weights": False,
+            "allow_synthetic_weights": True,
         },
     )
     assert resp.status_code == 200

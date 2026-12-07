@@ -11,8 +11,10 @@ Incorporates engineering breakthroughs from:
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import functools
 import math
+import re
 import time
 from typing import Any, Callable, Mapping
 import numpy as np
@@ -20,10 +22,9 @@ import numpy as np
 from microllm.backends.base import (
     _CERTAINTY_HIJACK_MARKERS,
     _base_semantic_match_logit,
-    _embed_text_cached,
+    _embed_array_cached,
     _extract_salient_clauses_cached,
     detect_evidence_competition_hijack,
-    embed_text_deterministic,
     semantic_match_logit,
     tokenize_multilingual,
 )
@@ -69,6 +70,106 @@ _PREDICATE_NEGATION: frozenset[str] = frozenset({
 })
 
 _PREPOSITION_NEGATION: frozenset[str] = frozenset({"without", "sin", "sem", "sans"})
+
+_DIGIT_REGEX = re.compile(r"\d+")
+
+_NOUL_PAIR_SCHEMAS: tuple[tuple[str, str, str], ...] = (
+    ("Premise:", "\nHypothesis:", "nli_pair"),
+    ("Passage:", "\nQuestion:", "qa_passage"),
+    ("Context:", "\nClaim:", "nli_pair"),
+)
+
+_EXEMPTION_MARKERS: frozenset[str] = frozenset({"unless", "exempt", "exempts", "exempted", "waiver"})
+_NEGATED_EXEMPTION_PHRASES: tuple[str, ...] = (
+    "no waiver",
+    "without a waiver",
+    "without a signed",
+    "missing waiver",
+)
+_POLICY_FALSE_MARKERS: frozenset[str] = frozenset({
+    "missing", "prohibition", "prohibited", "absent", "denied", "violation", "invalid", "unverified",
+})
+_GENERIC_SHARED_STOPWORDS: frozenset[str] = frozenset({
+    "is", "the", "a", "this", "does", "customer", "there",
+})
+_ADAPTER_FRAME_EXTRA: frozenset[str] = frozenset({
+    "affirmative", "entailed", "verified", "product", "feature",
+    "user", "asking", "requesting", "whether", "statement",
+})
+_CLAUSE_NEG_MARKERS: frozenset[str] = frozenset({
+    "no", "not", "never", "without", "none", "false", "resolved", "fixed", "normal", "calm",
+})
+_DEFECT_MARKERS: frozenset[str] = frozenset({
+    "failing", "failed", "fail", "error", "errors", "bug", "bugs",
+    "broken", "crash", "crashes", "down", "outage", "refund", "cancel", "urgent",
+})
+
+
+@dataclass(frozen=True)
+class NoulCalibrationConfig:
+    """Named calibration constants for Gear-1 `evaluate_noul` fast-path scoring (`APP-004`)."""
+
+    abstain_confidence_threshold: float = 0.15
+    cross_encoder_blend_weight: float = 0.75
+    nli_neg_base: float = 0.25
+    nli_neg_recall_penalty: float = 0.15
+    nli_neg_min: float = 0.02
+    nli_neg_max: float = 0.32
+    nli_recall_weight: float = 0.55
+    nli_sim_weight: float = 0.22
+    nli_score_bias: float = 0.42
+    nli_logit_scale: float = 5.5
+    qa_clause_sim_weight: float = 0.35
+    qa_conflict_base: float = 0.30
+    qa_conflict_miss_penalty: float = 0.12
+    qa_conflict_min: float = 0.08
+    qa_conflict_max: float = 0.42
+    qa_base_bias: float = 0.52
+    qa_recall_weight: float = 0.28
+    qa_sim_weight: float = 0.12
+    qa_min: float = 0.35
+    qa_max: float = 0.96
+    policy_exemption_boost: float = 0.28
+    policy_exemption_floor: float = 0.78
+    policy_negation_scale: float = 0.28
+    policy_negation_ceiling: float = 0.22
+    policy_default_boost: float = 0.22
+    policy_default_floor: float = 0.76
+    adapter_clause_sim_weight: float = 0.45
+    adapter_shared_boost: float = 0.16
+    adapter_sim_boost: float = 0.10
+    adapter_match_floor: float = 0.58
+    adapter_match_ceiling: float = 0.96
+    adapter_neg_scale: float = 0.30
+    adapter_neg_ceiling: float = 0.24
+    adapter_high_sim_threshold: float = 0.88
+    adapter_high_sim_boost: float = 0.12
+    adapter_high_sim_floor: float = 0.54
+    adapter_high_sim_ceiling: float = 0.92
+    adapter_fallback_scale: float = 0.42
+    adapter_fallback_ceiling: float = 0.32
+    generic_negation_scale: float = 0.30
+    generic_shared_boost: float = 0.12
+    prob_floor: float = 0.001
+    prob_ceiling: float = 0.999
+
+
+def _decompose_noul_input(state: str) -> tuple[str, str, str] | None:
+    """Decompose structured two-part NLI or QA `state` strings via `_NOUL_PAIR_SCHEMAS`."""
+    for prefix, delimiter, kind in _NOUL_PAIR_SCHEMAS:
+        if state.startswith(prefix) and delimiter in state:
+            first_part, second_part = state.split(delimiter, 1)
+            return kind, first_part[len(prefix) :].strip(), second_part.strip()
+    return None
+
+
+def _is_neural_logit_scorer(scorer: Callable[..., float]) -> bool:
+    """Return True strictly for genuine neural cross-encoders, never synthetic offline wrappers."""
+    if getattr(scorer, "is_synthetic_weights", False) is True:
+        return False
+    if getattr(scorer, "is_neural_cross_encoder", False) is True:
+        return True
+    return getattr(scorer, "entailment_idx", None) is not None
 
 _NLI_TEMPLATES_BY_STYLE: dict[str, dict[str, tuple[str, str]]] = {
     "default": {
@@ -161,6 +262,7 @@ def format_nli_hypothesis(
 
 def truncate_to_context_budget(text: str, max_tokens: int = 512) -> str:
     """Apply the 512-token context window guard from `openJev-verdict-2.0`."""
+    # shortcut: whitespace .split()[:512] context truncation guard (APP-005) | ceiling: underestimates subword count on whitespace-free CJK or compact JSON | upgrade: integrate subword tokenizer length check when ONNX/HF tokenizer is active
     if len(text) < 1500:
         return text
     words = text.split()
@@ -171,19 +273,19 @@ def truncate_to_context_budget(text: str, max_tokens: int = 512) -> str:
 
 @functools.lru_cache(maxsize=4096)
 def _detect_rubric_conflict_cached(items: tuple[tuple[str, str], ...]) -> bool:
-    """Cached rubric conflict detector using tuple embeddings (`_embed_text_cached`)."""
+    """Cached rubric conflict detector using read-only numpy embeddings (`_embed_array_cached`)."""
     if len(items) < 2 or len(items) > 8:
         return False
-    key_vecs = [_embed_text_cached(k.lower().strip(), 256) for k, _ in items]
-    def_vecs = [_embed_text_cached(d.lower().strip(), 256) for _, d in items]
+    key_vecs = [_embed_array_cached(k.lower().strip(), 256) for k, _ in items]
+    def_vecs = [_embed_array_cached(d.lower().strip(), 256) for _, d in items]
     for i, (_, desc) in enumerate(items):
         if desc:
             kv = key_vecs[i]
             dv = def_vecs[i]
-            own_sim = float(sum(a * b for a, b in zip(kv, dv)))
+            own_sim = float(np.dot(kv, dv))
             other_max = max(
                 (
-                    float(sum(a * b for a, b in zip(kv, def_vecs[j])))
+                    float(np.dot(kv, def_vecs[j]))
                     for j in range(len(items))
                     if j != i
                 ),
@@ -216,6 +318,9 @@ class FastEncoderBackend:
         logit_scorer: Callable[[str, str, str], float] = semantic_match_logit,
         rubric_dominance: bool = True,
         multi_template_consensus: bool = True,
+        cross_encoder_scorer: Callable[[str, str, str], float] | None = None,
+        cpu_budget_ms: float = 2.0,
+        noul_config: NoulCalibrationConfig | None = None,
     ) -> None:
         if temperature_scaler is None:
             scaler = PerKTemperatureScaler(default_temperature=0.85)
@@ -228,6 +333,9 @@ class FastEncoderBackend:
         self.logit_scorer = logit_scorer
         self.rubric_dominance = bool(rubric_dominance)
         self.multi_template_consensus = bool(multi_template_consensus)
+        self.cross_encoder_scorer = cross_encoder_scorer
+        self.cpu_budget_ms = float(cpu_budget_ms)
+        self.noul_config = noul_config or NoulCalibrationConfig()
 
     def _score_candidate_dict(
         self,
@@ -288,204 +396,304 @@ class FastEncoderBackend:
             raw_map = {keys[i]: float(probs_1d[i]) for i in range(k_cnt)}
         return sanitize_and_normalize_probabilities(raw_map)
 
-    def evaluate_noul(
-        self,
+    @staticmethod
+    def _resolve_noul_language_context(
         state: str,
-        instructions: str = "",
-        criteria: Mapping[str, str | None] | None = None,
-    ) -> dict[str, Any]:
-        """Evaluate a `noul` (yes/no) proposition in one non-autoregressive pass."""
-        t0 = time.perf_counter()
-        has_explicit_false = bool((criteria or {}).get("false"))
-        true_desc = (criteria or {}).get("true") or instructions or "True, affirmative, yes"
-        false_desc = (criteria or {}).get("false") or "False, no, negative, none, calm, normal"
-
+    ) -> tuple[frozenset[str], frozenset[str], frozenset[str], tuple[str, ...]]:
+        """Select language-specific or multilingual negation and stopword sets for `evaluate_noul`."""
         detected_lang = detect_language_fast(state)
         if detected_lang in LANGUAGE_MODULES:
             lang_mod = LANGUAGE_MODULES[detected_lang]
-            neg_markers = lang_mod.NEGATION_MARKERS
-            stopwords = lang_mod.STOPWORDS | _NOUL_FRAME_WORDS
-            syntactic_neg = lang_mod.SYNTACTIC_NEGATION
-            _double_neg_phrases = lang_mod.DOUBLE_NEGATION_PHRASES
-        else:
-            neg_markers = ALL_NEGATION_MARKERS
-            stopwords = _NOUL_STOPWORDS
-            syntactic_neg = ALL_SYNTACTIC_NEGATION
-            _double_neg_phrases = ALL_DOUBLE_NEGATION_PHRASES
-        if state.startswith("Premise:") and "\nHypothesis:" in state:
-            prem_part, hyp_part = state.split("\nHypothesis:", 1)
-            premise_text = prem_part[len("Premise:"):].strip()
-            hypothesis_text = hyp_part.strip()
-            p_lower = premise_text.lower()
-            h_lower = hypothesis_text.lower()
-            p_unaccented = strip_accents(p_lower)
-            h_unaccented = strip_accents(h_lower)
-            p_raw = set(tokenize_multilingual(premise_text))
-            h_raw = set(tokenize_multilingual(hypothesis_text))
-            p_toks = p_raw - stopwords
-            h_toks = h_raw - stopwords
-            p_has_dbl_neg = any(dn in p_lower or dn in p_unaccented for dn in _double_neg_phrases)
-            h_has_dbl_neg = any(dn in h_lower or dn in h_unaccented for dn in _double_neg_phrases)
-            p_neg_set = set() if p_has_dbl_neg else (p_raw & syntactic_neg)
-            h_neg_set = set() if h_has_dbl_neg else (h_raw & syntactic_neg)
-            # Unmatched syntactic negation between premise and hypothesis:
-            # Matches sentential concord (e.g. 'no' + 'nada' vs 'no') while detecting predicate and prepositional contrasts
-            p_sent = bool(p_neg_set & _SENTENTIAL_NEGATION)
-            h_sent = bool(h_neg_set & _SENTENTIAL_NEGATION)
-            p_pred = bool(p_neg_set & _PREDICATE_NEGATION)
-            h_pred = bool(h_neg_set & _PREDICATE_NEGATION)
-            p_prep = bool(p_neg_set & _PREPOSITION_NEGATION)
-            h_prep = bool(h_neg_set & _PREPOSITION_NEGATION)
-            unmatched_neg = (p_sent != h_sent) or (p_pred != h_pred) or (p_prep != h_prep)
-            if not unmatched_neg and (p_neg_set or h_neg_set):
-                other_p = p_neg_set - (_SENTENTIAL_NEGATION | _PREDICATE_NEGATION | _PREPOSITION_NEGATION)
-                other_h = h_neg_set - (_SENTENTIAL_NEGATION | _PREDICATE_NEGATION | _PREPOSITION_NEGATION)
-                if bool(other_p) != bool(other_h):
-                    unmatched_neg = True
-            sim = _base_semantic_match_logit(premise_text, "", f"It is: {hypothesis_text}.")
-            recall = len(p_toks & h_toks) / float(max(1, len(h_toks)))
-            if unmatched_neg:
-                p_true = max(0.02, min(0.32, 0.25 - 0.15 * recall))
-            else:
-                score = 0.55 * recall + 0.22 * sim
-                margin = (score - 0.42) * 5.5
-                p_true = float(1.0 / (1.0 + np.exp(-np.clip(margin, -12.0, 12.0))))
-            p_true = float(max(0.001, min(0.999, p_true)))
-            conf = round(abs(2.0 * p_true - 1.0), 6)
-            latency_ms = (time.perf_counter() - t0) * 1000.0
-            return {
-                "type": "noul",
-                "noul": p_true,
-                "x_confidence": conf,
-                "x_abstain": bool(conf < 0.15),
-                "x_latency_ms": round(latency_ms, 3),
-                "x_gear_used": "gear1_fast",
-            }
-
-        if state.startswith("Passage:") and "\nQuestion:" in state:
-            import re as _re
-
-            pass_part, q_part = state.split("\nQuestion:", 1)
-            passage_text = pass_part[len("Passage:"):].strip()
-            question_text = q_part.strip()
-            clauses = _extract_salient_clauses_cached(passage_text) or (passage_text,)
-            q_raw = set(tokenize_multilingual(question_text))
-            q_toks_clean = q_raw - stopwords
-            best_cl = max(
-                clauses,
-                key=lambda cl: (
-                    len((set(tokenize_multilingual(cl)) - stopwords) & q_toks_clean)
-                    / float(max(1, len(q_toks_clean)))
-                    + 0.35 * _base_semantic_match_logit(cl, "", f"It is: {question_text}.")
-                ),
+            return (
+                lang_mod.NEGATION_MARKERS,
+                lang_mod.STOPWORDS | _NOUL_FRAME_WORDS,
+                lang_mod.SYNTACTIC_NEGATION,
+                lang_mod.DOUBLE_NEGATION_PHRASES,
             )
-            cl_toks = set(tokenize_multilingual(best_cl))
-            # Check if any relevant clause in the passage has a negation or numeric mismatch
-            rel_clauses = [
-                cl for cl in clauses
-                if len((set(tokenize_multilingual(cl)) - stopwords) & q_toks_clean) >= 1
-            ] or [best_cl]
-            any_rel_neg = any(bool(set(tokenize_multilingual(cl)) & syntactic_neg) for cl in rel_clauses)
-            q_neg = bool(q_raw & syntactic_neg)
-            p_nums = set(_re.findall(r"\d+", passage_text))
-            q_nums = set(_re.findall(r"\d+", question_text))
-            num_conflict = bool(q_nums and p_nums and not (q_nums <= p_nums))
-            recall = len((cl_toks - stopwords) & q_toks_clean) / float(max(1, len(q_toks_clean)))
-            sim = _base_semantic_match_logit(best_cl, "", f"It is: {question_text}.")
-            if (any_rel_neg != q_neg) or num_conflict:
-                p_true = max(0.08, min(0.42, 0.30 - 0.12 * (1.0 - recall)))
-            else:
-                raw_score = 0.52 + 0.28 * recall + 0.12 * max(0.0, sim)
-                p_true = max(0.35, min(0.96, raw_score))
-            p_true = float(max(0.001, min(0.999, p_true)))
-            conf = round(abs(2.0 * p_true - 1.0), 6)
-            latency_ms = (time.perf_counter() - t0) * 1000.0
-            return {
-                "type": "noul",
-                "noul": p_true,
-                "x_confidence": conf,
-                "x_abstain": bool(conf < 0.15),
-                "x_latency_ms": round(latency_ms, 3),
-                "x_gear_used": "gear1_fast",
-            }
-
-        probs = self._score_candidate_dict(
-            state,
-            instructions,
-            {"true": true_desc, "false": false_desc},
+        return (
+            ALL_NEGATION_MARKERS,
+            _NOUL_STOPWORDS,
+            ALL_SYNTACTIC_NEGATION,
+            ALL_DOUBLE_NEGATION_PHRASES,
         )
-        # Check explicit urgency/affirmative vs negation signals in state vs instructions
+
+    def _score_nli_pair(
+        self,
+        premise_text: str,
+        hypothesis_text: str,
+        stopwords: frozenset[str],
+        syntactic_neg: frozenset[str],
+        double_neg_phrases: tuple[str, ...],
+    ) -> float:
+        """Score a decomposed Premise/Hypothesis or Context/Claim NLI pair using `NoulCalibrationConfig`."""
+        cfg = self.noul_config
+        p_lower = premise_text.lower()
+        h_lower = hypothesis_text.lower()
+        p_unaccented = strip_accents(p_lower)
+        h_unaccented = strip_accents(h_lower)
+        p_raw = set(tokenize_multilingual(premise_text))
+        h_raw = set(tokenize_multilingual(hypothesis_text))
+        p_toks = p_raw - stopwords
+        h_toks = h_raw - stopwords
+        p_has_dbl_neg = any(dn in p_lower or dn in p_unaccented for dn in double_neg_phrases)
+        h_has_dbl_neg = any(dn in h_lower or dn in h_unaccented for dn in double_neg_phrases)
+        p_neg_set = set() if p_has_dbl_neg else (p_raw & syntactic_neg)
+        h_neg_set = set() if h_has_dbl_neg else (h_raw & syntactic_neg)
+        # Unmatched syntactic negation between premise and hypothesis:
+        # Matches sentential concord (e.g. 'no' + 'nada' vs 'no') while detecting predicate and prepositional contrasts
+        p_sent = bool(p_neg_set & _SENTENTIAL_NEGATION)
+        h_sent = bool(h_neg_set & _SENTENTIAL_NEGATION)
+        p_pred = bool(p_neg_set & _PREDICATE_NEGATION)
+        h_pred = bool(h_neg_set & _PREDICATE_NEGATION)
+        p_prep = bool(p_neg_set & _PREPOSITION_NEGATION)
+        h_prep = bool(h_neg_set & _PREPOSITION_NEGATION)
+        unmatched_neg = (p_sent != h_sent) or (p_pred != h_pred) or (p_prep != h_prep)
+        if not unmatched_neg and (p_neg_set or h_neg_set):
+            other_p = p_neg_set - (_SENTENTIAL_NEGATION | _PREDICATE_NEGATION | _PREPOSITION_NEGATION)
+            other_h = h_neg_set - (_SENTENTIAL_NEGATION | _PREDICATE_NEGATION | _PREPOSITION_NEGATION)
+            if bool(other_p) != bool(other_h):
+                unmatched_neg = True
+        # shortcut: Gear-1 lexical recall and syntactic negation heuristic for NLI pairs | ceiling: lacks transformer cross-attention over complex syntax | upgrade: configure cross_encoder_scorer or a neural logit_scorer
+        sim = _base_semantic_match_logit(premise_text, "", f"It is: {hypothesis_text}.")
+        recall = len(p_toks & h_toks) / float(max(1, len(h_toks)))
+        if unmatched_neg:
+            return max(
+                cfg.nli_neg_min,
+                min(cfg.nli_neg_max, cfg.nli_neg_base - cfg.nli_neg_recall_penalty * recall),
+            )
+        score = cfg.nli_recall_weight * recall + cfg.nli_sim_weight * sim
+        margin = (score - cfg.nli_score_bias) * cfg.nli_logit_scale
+        return float(1.0 / (1.0 + np.exp(-np.clip(margin, -12.0, 12.0))))
+
+    def _score_qa_passage(
+        self,
+        passage_text: str,
+        question_text: str,
+        stopwords: frozenset[str],
+        syntactic_neg: frozenset[str],
+    ) -> float:
+        """Score a decomposed Passage/Question QA pair using `NoulCalibrationConfig`."""
+        cfg = self.noul_config
+        clauses = _extract_salient_clauses_cached(passage_text) or (passage_text,)
+        q_raw = set(tokenize_multilingual(question_text))
+        q_toks_clean = q_raw - stopwords
+        best_cl = max(
+            clauses,
+            key=lambda cl: (
+                len((set(tokenize_multilingual(cl)) - stopwords) & q_toks_clean)
+                / float(max(1, len(q_toks_clean)))
+                + cfg.qa_clause_sim_weight
+                * _base_semantic_match_logit(cl, "", f"It is: {question_text}.")
+            ),
+        )
+        cl_toks = set(tokenize_multilingual(best_cl))
+        rel_clauses = [
+            cl
+            for cl in clauses
+            if len((set(tokenize_multilingual(cl)) - stopwords) & q_toks_clean) >= 1
+        ] or [best_cl]
+        any_rel_neg = any(bool(set(tokenize_multilingual(cl)) & syntactic_neg) for cl in rel_clauses)
+        q_neg = bool(q_raw & syntactic_neg)
+        p_nums = set(_DIGIT_REGEX.findall(passage_text))
+        q_nums = set(_DIGIT_REGEX.findall(question_text))
+        num_conflict = bool(q_nums and p_nums and not (q_nums <= p_nums))
+        # shortcut: Gear-1 clause-salient QA lexical/numeric check | ceiling: lacks generative/cross-attention reading comprehension | upgrade: configure cross_encoder_scorer or a neural logit_scorer
+        recall = len((cl_toks - stopwords) & q_toks_clean) / float(max(1, len(q_toks_clean)))
+        sim = _base_semantic_match_logit(best_cl, "", f"It is: {question_text}.")
+        if (any_rel_neg != q_neg) or num_conflict:
+            return max(
+                cfg.qa_conflict_min,
+                min(cfg.qa_conflict_max, cfg.qa_conflict_base - cfg.qa_conflict_miss_penalty * (1.0 - recall)),
+            )
+        raw_score = cfg.qa_base_bias + cfg.qa_recall_weight * recall + cfg.qa_sim_weight * max(0.0, sim)
+        return max(cfg.qa_min, min(cfg.qa_max, raw_score))
+
+    def _adjust_proposition_probability(
+        self,
+        state: str,
+        instructions: str,
+        true_desc: str,
+        false_desc: str,
+        base_p_true: float,
+        has_explicit_false: bool,
+        neg_markers: frozenset[str],
+        stopwords: frozenset[str],
+    ) -> float:
+        """Apply policy, clause-salient adapter, and negation calibration using `NoulCalibrationConfig`."""
+        cfg = self.noul_config
         s_toks = set(tokenize_multilingual(state))
         q_toks = set(tokenize_multilingual(instructions))
         false_toks = set(tokenize_multilingual(false_desc))
-        shared = len((s_toks & q_toks) - {"is", "the", "a", "this", "does", "customer", "there"})
-        exemption_markers = {"unless", "exempt", "exempts", "exempted", "waiver"}
-        policy_false_markers = {
-            "missing", "prohibition", "prohibited", "absent", "denied", "violation", "invalid", "unverified",
-        }
+        shared = len((s_toks & q_toks) - _GENERIC_SHARED_STOPWORDS)
         state_lower = state.lower()
-        negated_exemption = any(
-            phrase in state_lower
-            for phrase in ("no waiver", "without a waiver", "without a signed", "missing waiver")
-        )
+        negated_exemption = any(phrase in state_lower for phrase in _NEGATED_EXEMPTION_PHRASES)
         has_negation = bool(s_toks & neg_markers)
-        has_exemption = bool(s_toks & exemption_markers) and not negated_exemption
+        has_exemption = bool(s_toks & _EXEMPTION_MARKERS) and not negated_exemption
         # RCA-029: Distinguish genuine compliance/policy checks from generic adapter fallback
         is_generic_adapter_false = "unestablished" in false_toks and "contradicted" in false_toks
-        is_policy_check = bool(false_toks & policy_false_markers) and not is_generic_adapter_false
+        is_policy_check = bool(false_toks & _POLICY_FALSE_MARKERS) and not is_generic_adapter_false
 
-        p_true = float(probs["true"])
+        p_true = float(base_p_true)
+        # shortcut: Gear-1 policy/clause/negation probability adjustment heuristic | ceiling: calibrated on English/multilingual lexical cues rather than full NLI attention | upgrade: configure cross_encoder_scorer or a neural logit_scorer
         if is_policy_check:
             if has_exemption:
-                p_true = min(0.99, max(0.78, p_true + 0.28))
-            elif has_negation:
-                p_true = max(0.01, min(0.22, p_true * 0.28))
-            else:
-                p_true = min(0.99, max(0.76, p_true + 0.22))
-        elif is_generic_adapter_false:
-            # RCA-029: Clause-salient alignment & clause-local negation for multi-sentence tickets
-            frame_words = stopwords | {
-                "affirmative", "entailed", "verified", "product", "feature",
-                "user", "asking", "requesting", "whether", "statement",
-            }
+                return min(0.99, max(cfg.policy_exemption_floor, p_true + cfg.policy_exemption_boost))
+            if has_negation:
+                return max(0.01, min(cfg.policy_negation_ceiling, p_true * cfg.policy_negation_scale))
+            return min(0.99, max(cfg.policy_default_floor, p_true + cfg.policy_default_boost))
+
+        if is_generic_adapter_false:
+            frame_words = stopwords | _ADAPTER_FRAME_EXTRA
             clauses = _extract_salient_clauses_cached(state) or (state,)
             target_toks = (set(tokenize_multilingual(true_desc)) | q_toks) - frame_words
             best_cl = max(
                 clauses,
                 key=lambda cl: (
                     len((set(tokenize_multilingual(cl)) - frame_words) & target_toks)
-                    + 0.45 * _base_semantic_match_logit(cl, instructions, f"It is: {true_desc}.")
+                    + cfg.adapter_clause_sim_weight
+                    * _base_semantic_match_logit(cl, instructions, f"It is: {true_desc}.")
                 ),
             )
             cl_toks = set(tokenize_multilingual(best_cl))
             cl_shared = len((cl_toks - frame_words) & target_toks)
             cl_sim = _base_semantic_match_logit(best_cl, instructions, f"It is: {true_desc}.")
-            cl_neg = bool(cl_toks & {"no", "not", "never", "without", "none", "false", "resolved", "fixed", "normal", "calm"})
-            defect_markers = {"failing", "failed", "fail", "error", "errors", "bug", "bugs", "broken", "crash", "crashes", "down", "outage", "refund", "cancel", "urgent"}
-            has_cl_defect = bool(cl_toks & defect_markers)
+            cl_neg = bool(cl_toks & _CLAUSE_NEG_MARKERS)
+            has_cl_defect = bool(cl_toks & _DEFECT_MARKERS)
             if cl_shared >= 1 and (not cl_neg or has_cl_defect):
-                p_true = min(0.96, max(0.58, p_true + 0.16 * min(3, cl_shared) + 0.10 * max(0.0, cl_sim)))
-            elif cl_neg:
-                p_true = max(0.02, min(0.24, p_true * 0.30))
-            elif cl_sim >= 0.88:
-                p_true = min(0.92, max(0.54, p_true + 0.12 * cl_sim))
+                return min(
+                    cfg.adapter_match_ceiling,
+                    max(
+                        cfg.adapter_match_floor,
+                        p_true + cfg.adapter_shared_boost * min(3, cl_shared) + cfg.adapter_sim_boost * max(0.0, cl_sim),
+                    ),
+                )
+            if cl_neg:
+                return max(0.02, min(cfg.adapter_neg_ceiling, p_true * cfg.adapter_neg_scale))
+            if cl_sim >= cfg.adapter_high_sim_threshold:
+                return min(
+                    cfg.adapter_high_sim_ceiling,
+                    max(cfg.adapter_high_sim_floor, p_true + cfg.adapter_high_sim_boost * cl_sim),
+                )
+            return max(0.04, min(cfg.adapter_fallback_ceiling, p_true * cfg.adapter_fallback_scale))
+
+        if has_negation and not has_explicit_false:
+            return max(0.01, p_true * cfg.generic_negation_scale)
+        if shared >= 1 and not has_negation:
+            return min(0.99, p_true + cfg.generic_shared_boost * shared)
+        return p_true
+
+    def _score_with_cross_encoder(
+        self,
+        state: str,
+        instructions: str,
+        true_desc: str,
+        false_desc: str,
+    ) -> float:
+        """Evaluate a binary `noul` proposition via `self.cross_encoder_scorer`."""
+        assert self.cross_encoder_scorer is not None
+        clipped_state = truncate_to_context_budget(state, max_tokens=512)
+        detected_lang = detect_language_fast(clipped_state)
+        active_lang = detected_lang if detected_lang in ("en", "fr", "es", "pt") else "en"
+        hyp_true = format_nli_hypothesis("true", true_desc, language=active_lang)
+        hyp_false = format_nli_hypothesis("false", false_desc, language=active_lang)
+        logit_true = float(self.cross_encoder_scorer(clipped_state, instructions, hyp_true))
+        logit_false = float(self.cross_encoder_scorer(clipped_state, instructions, hyp_false))
+        temp = max(1e-4, self.temperature_scaler.get_temperature(2))
+        scaled_true = logit_true / temp
+        scaled_false = logit_false / temp
+        max_scaled = max(scaled_true, scaled_false)
+        exp_true = math.exp(scaled_true - max_scaled)
+        exp_false = math.exp(scaled_false - max_scaled)
+        return float(exp_true / max(exp_true + exp_false, 1e-12))
+
+    def evaluate_noul(
+        self,
+        state: str,
+        instructions: str = "",
+        criteria: Mapping[str, str | None] | None = None,
+    ) -> dict[str, Any]:
+        """Evaluate a `noul` (yes/no) proposition with optional neural cross-encoder escalation."""
+        t0 = time.perf_counter()
+        cfg = self.noul_config
+        has_explicit_false = bool((criteria or {}).get("false"))
+        true_desc = (criteria or {}).get("true") or instructions or "True, affirmative, yes"
+        false_desc = (criteria or {}).get("false") or "False, no, negative, none, calm, normal"
+
+        if _is_neural_logit_scorer(self.logit_scorer):
+            probs = self._score_candidate_dict(
+                state,
+                instructions,
+                {"true": true_desc, "false": false_desc},
+            )
+            p_true = float(max(cfg.prob_floor, min(cfg.prob_ceiling, float(probs["true"]))))
+            conf = round(abs(2.0 * p_true - 1.0), 6)
+            latency_ms = (time.perf_counter() - t0) * 1000.0
+            return {
+                "type": "noul",
+                "noul": p_true,
+                "x_confidence": conf,
+                "x_abstain": bool(conf < cfg.abstain_confidence_threshold),
+                "x_latency_ms": round(latency_ms, 3),
+                "x_gear_used": "gear1_cross_encoder",
+            }
+
+        neg_markers, stopwords, syntactic_neg, double_neg_phrases = self._resolve_noul_language_context(state)
+        decomposed = _decompose_noul_input(state)
+        if decomposed is not None:
+            kind, part_a, part_b = decomposed
+            if kind == "nli_pair":
+                p_true = self._score_nli_pair(
+                    part_a, part_b, stopwords, syntactic_neg, double_neg_phrases
+                )
             else:
-                p_true = max(0.04, min(0.32, p_true * 0.42))
-        elif has_negation and not has_explicit_false:
-            p_true = max(0.01, p_true * 0.30)
-        elif shared >= 1 and not has_negation:
-            p_true = min(0.99, p_true + 0.12 * shared)
-        p_true = float(max(0.001, min(0.999, p_true)))
+                p_true = self._score_qa_passage(part_a, part_b, stopwords, syntactic_neg)
+        else:
+            probs = self._score_candidate_dict(
+                state,
+                instructions,
+                {"true": true_desc, "false": false_desc},
+            )
+            p_true = self._adjust_proposition_probability(
+                state,
+                instructions,
+                true_desc,
+                false_desc,
+                float(probs["true"]),
+                has_explicit_false,
+                neg_markers,
+                stopwords,
+            )
+
+        p_true = float(max(cfg.prob_floor, min(cfg.prob_ceiling, p_true)))
         conf = round(abs(2.0 * p_true - 1.0), 6)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+        gear_used = "gear1_fast"
+        escalated = False
+        if self.cross_encoder_scorer is not None and (
+            conf < cfg.abstain_confidence_threshold or elapsed_ms >= self.cpu_budget_ms
+        ):
+            p_ce = self._score_with_cross_encoder(state, instructions, true_desc, false_desc)
+            w_ce = cfg.cross_encoder_blend_weight
+            p_true = float(
+                max(cfg.prob_floor, min(cfg.prob_ceiling, (1.0 - w_ce) * p_true + w_ce * p_ce))
+            )
+            conf = round(abs(2.0 * p_true - 1.0), 6)
+            gear_used = "gear2_cross_encoder"
+            escalated = True
+
         latency_ms = (time.perf_counter() - t0) * 1000.0
-        return {
+        result: dict[str, Any] = {
             "type": "noul",
             "noul": p_true,
             "x_confidence": conf,
-            "x_abstain": bool(conf < 0.15),
+            "x_abstain": bool(conf < cfg.abstain_confidence_threshold),
             "x_latency_ms": round(latency_ms, 3),
-            "x_gear_used": "gear1_fast",
+            "x_gear_used": gear_used,
         }
+        if escalated:
+            result["x_escalated_to_cross_encoder"] = True
+        return result
 
     def evaluate_choice(
         self,

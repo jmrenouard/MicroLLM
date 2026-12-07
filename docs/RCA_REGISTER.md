@@ -1922,6 +1922,20 @@ $$
 
 ---
 
+### RCA-102 — Masked Circular Import & 14 `F401` Re-Export Warnings Between `dataset_adapters.py` and `hf_jev_datasets.py` (`Issue #313`)
+- **Date / Linked Action**: `2026-12-07` (`ACT-139` / Issue `#313`)
+- **Observed Symptom**:
+  - Once `src/microllm/__init__.py` switched to PEP 562 lazy exports, running `import microllm; from microllm.hf_jev_datasets import list_hf_jev_ecosystem_models` in a fresh Python process raised `ImportError: cannot import name 'ALL_12_HF_JEV_MODEL_DATASETS' from partially initialized module 'microllm.hf_jev_datasets' (most likely due to a circular import)`, and Ruff flagged 14 `F401` unused import warnings on `src/microllm/dataset_adapters.py`.
+- **Root Cause Analysis (5 Whys)**:
+  1. *Why did importing `microllm.hf_jev_datasets` directly fail with a circular `ImportError`?* Because `hf_jev_datasets.py` imports `BaseDatasetAdapter` from `dataset_adapters.py` before defining `ALL_12_HF_JEV_MODEL_DATASETS`, while `dataset_adapters.py` eagerly executed `from microllm.hf_jev_datasets import (...)` at module import time.
+  2. *Why was this cycle previously hidden?* Because `src/microllm/__init__.py` previously imported `dataset_adapters` eagerly at package startup, initializing `dataset_adapters` first and masking the reverse dependency order.
+- **Applied Change / Fix**:
+  - Replaced the eager `from microllm.hf_jev_datasets import (...)` block in [`src/microllm/dataset_adapters.py`](../src/microllm/dataset_adapters.py) with `if TYPE_CHECKING:` explicit `as` re-exports (`F401`-clean) plus PEP 562 `__getattr__` and `__dir__` lazy resolution (`_HF_JEV_LAZY_EXPORTS` + `ALL_28_EXTERNAL_DATASETS`), moved internal `hf_jev_datasets` lookups inside `get_adapter_for_dataset`, `load_web_dataset_fixture`, `build_external_datasets_corpus`, and `build_hf_jev_models_corpus`, and loaded `hf_jev_server_config_map.json` directly into `HF_DATASET_SERVER_CONFIG_MAP` via `importlib.resources`.
+- **Result & Non-Regression Test**:
+  - Isolated subprocess imports (`import microllm; from microllm.hf_jev_datasets import list_hf_jev_ecosystem_models` -> `25` models; `from microllm.dataset_adapters import ALL_12_HF_JEV_MODEL_DATASETS, ALL_28_EXTERNAL_DATASETS, HF_DATASET_SERVER_CONFIG_MAP` -> `12`, `28`, `28`) succeed in any import order; `ruff check src/microllm/dataset_adapters.py --select=E9,F63,F7,F82,F401,F811` and `mypy src/microllm/dataset_adapters.py --ignore-missing-imports --check-untyped-defs` exit `0`; and `tests/test_hf_jev_models_datasets.py` passes (`5/5`).
+
+---
+
 ## 2. Technical Dead-Ends & Abandoned Leads (`IMP`)
 
 ### IMP-001 — Rewarding the Group-Mean Prediction $\mathbb{E}_r[u(r)]$ in RLCD Training
@@ -2024,46 +2038,50 @@ $$
 ## 3. Current Approximations & Simplifying Assumptions (`APP`)
 
 ### APP-001 — Default Deterministic Semantic Encoder & Hybrid Fast-Path INT8 Ensemble vs. Deep Cross-Attention NLI Transformer
-- **Target File**: [`src/microllm/backends/base.py`](../src/microllm/backends/base.py) (`embed_text_deterministic`, `semantic_match_logit`, `create_hybrid_fast_path_scorer`) & [`src/microllm/registry.py`](../src/microllm/registry.py) (`load_profile_scorer`)
+- **Target File**: [`src/microllm/backends/base.py`](../src/microllm/backends/base.py) (`embed_text_deterministic`, `_embed_array_cached`, `semantic_match_logit`, `resolve_nli_entailment_idx`, `create_hybrid_fast_path_scorer`) & [`src/microllm/registry.py`](../src/microllm/registry.py) (`load_profile_scorer`)
 - **Nature of the Approximation**:
-  - In the absence of the `MICROLLM_HF_MODEL` environment variable or an injected ONNX session, logit computation relies on a 256-dimensional deterministic embedding with Clause-Salient Max-Pooling (`HYP-008`), Definition-Dominant Rubric Binding (`HYP-006`), and Multi-Template Consensus (`HYP-011`), plus `create_hybrid_fast_path_scorer` / `load_profile_scorer` which routes unambiguous inputs through the `< 0.5 ms` fast path and escalates ambiguous margins to an INT8 bilinear + multi-template or ONNX/HF secondary scorer (`Issue #87`).
+  - In the absence of the `MICROLLM_HF_MODEL` environment variable or an injected ONNX session, logit computation relies on a 256-dimensional deterministic embedding (`_embed_array_cached` single read-only LRU cache, `# shortcut:` annotated) with Clause-Salient Max-Pooling (`HYP-008`), Definition-Dominant Rubric Binding (`HYP-006`), and Multi-Template Consensus (`HYP-011`), plus `create_hybrid_fast_path_scorer` / `load_profile_scorer` which routes unambiguous inputs through the `< 0.5 ms` fast path and escalates ambiguous margins to an INT8 bilinear + multi-template or ONNX/HF secondary scorer (`Issue #87`).
+  - `resolve_nli_entailment_idx` and `create_onnx_nli_scorer` now enforce `strict=True` by default (raising `ValueError` on unrecognized ONNX models lacking `id2label`/`label2id` metadata unless `explicit_idx` or `strict=False` is explicitly passed), and genuine ONNX/HF cross-encoders are tagged `is_neural_cross_encoder=True` (`Issue #313`).
 - **Justification & Impact**:
-  - Enables instant local execution (`p50 = 0.527 ms`–`0.938 ms` across `114,018` rows), 100% bit-exact reproducibility across all operating systems without a GPU or network download, achieving **`98.75%` (`98.8%`) on `JevBench-Core`** and **`66.82%` raw / `87.49%` selective accuracy** across all `114,018` unsampled external benchmark rows.
+  - Enables instant local execution (`p50 = 0.527 ms`–`0.938 ms` across `114,018` rows), 100% bit-exact reproducibility across all operating systems without a GPU or network download, achieving **`98.75%` (`98.8%`) on `JevBench-Core`** and **`66.82%` raw / `87.49%` selective accuracy** across all `114,018` unsampled external benchmark rows, while preventing silent entailment-slot misindexing on custom NLI ONNX graphs.
 - **Removal Condition**:
-  - Use `load_profile_scorer("fast-cpu-int8")` or `create_hybrid_fast_path_scorer(secondary_scorer=create_onnx_nli_scorer(...))` to combine `< 0.5 ms` fast-path filtering with deep cross-encoder scoring on low-margin inputs.
+  - Use `load_profile_scorer("fast-cpu-int8")` or `create_hybrid_fast_path_scorer(secondary_scorer=create_onnx_nli_scorer(..., entailment_idx=...))` to combine `< 0.5 ms` fast-path filtering with deep cross-encoder scoring on low-margin inputs.
 
 ---
 
-### APP-002 — Turnkey Local SLM Logprob Connectors (`llama.cpp` / `Ollama` / `vLLM`) vs. Simulated Slot Bias in Standalone Mode
-- **Target File**: [`src/microllm/backends/prefill_llm.py`](../src/microllm/backends/prefill_llm.py) (`create_openai_logprobs_slot_scorer`, `create_llamacpp_slot_scorer`, `_simulate_prefill_slot_probs`)
+### APP-002 — Turnkey Local SLM Logprob Connectors (`llama.cpp` / `Ollama` / `vLLM`) vs. Opt-In Simulated Slot Bias (`allow_offline_fallback`)
+- **Target File**: [`src/microllm/backends/prefill_llm.py`](../src/microllm/backends/prefill_llm.py) (`create_openai_logprobs_slot_scorer`, `create_llamacpp_slot_scorer`, `AnyJevPrefillBackend`, `_simulate_prefill_slot_probs`)
 - **Nature of the Approximation**:
-  - `AnyJevPrefillBackend` now includes turnkey HTTP connectors `create_openai_logprobs_slot_scorer` (`/v1/chat/completions` with `logprobs=True, top_logprobs=20, max_tokens=1` for `vLLM`, `Ollama`, `LM Studio`, `llama-server`) and `create_llamacpp_slot_scorer` (`/completion` with `n_predict=1, n_probs=20`), auto-configured when `MICROLLM_SLM_BASE_URL` is set (`Issue #87`). When no external SLM endpoint is reachable, it falls back gracefully to `_simulate_prefill_slot_probs`.
+  - `AnyJevPrefillBackend` provides turnkey HTTP connectors `create_openai_logprobs_slot_scorer` (`/v1/chat/completions` with `logprobs=True, top_logprobs=20, max_tokens=1` for `vLLM`, `Ollama`, `LM Studio`, `llama-server`) and `create_llamacpp_slot_scorer` (`/completion` with `n_predict=1, n_probs=20`), auto-configured when `MICROLLM_SLM_BASE_URL` is set (`Issue #87`).
+  - Under strict defaults (`allow_offline_fallback=False`, `# shortcut:` annotated on simulated branches), unreachable, timed-out, non-200, or malformed-logprob endpoints fail fast with `RuntimeError`. Passing `allow_offline_fallback=True` (or `MICROLLM_SLM_ALLOW_OFFLINE_FALLBACK=1`) opts into deterministic simulated fallback logits and propagates `"x_fallback_simulated": True` across `noul`, `choice` (including multi-chunk $K > 25$ tournaments), `score`, and `multi` (`Issue #313`). Standalone `AnyJevPrefillBackend()` without `slot_scorer_factory` or `MICROLLM_SLM_BASE_URL` still runs in-process semantic slot simulation (`# shortcut:` annotated).
 - **Justification & Impact**:
-  - Allows connecting any local 0.5B–3B instruction SLM in production while preserving 100% zero-dependency offline testability in CI.
+  - Prevents silent accuracy degradation in production when a local SLM daemon is down while preserving zero-dependency offline CI testability when `allow_offline_fallback=True` is explicitly requested.
 - **Removal Condition**:
-  - Set `MICROLLM_SLM_BASE_URL=http://127.0.0.1:8080` (or pass `slot_scorer_factory=create_openai_logprobs_slot_scorer(...)`) to use live SLM prefill logprobs.
+  - Set `MICROLLM_SLM_BASE_URL=http://127.0.0.1:8080` (or pass `slot_scorer_factory=create_openai_logprobs_slot_scorer(...)`) with `allow_offline_fallback=False` to enforce live SLM prefill logprobs.
 
 ---
 
-### APP-003 — Offline Deterministic INT8 Weight Bundle & `--from-hub` HuggingFace Hub Download in `pull_profile`
-- **Target File**: [`src/microllm/registry.py`](../src/microllm/registry.py) (`pull_profile`, `load_profile_scorer`, `quantize_matrix_int8_symmetric`)
+### APP-003 — Strict Default `pull_profile(allow_synthetic_weights=False)` & Opt-In Offline INT8 Weight Bundle
+- **Target File**: [`src/microllm/registry.py`](../src/microllm/registry.py) (`pull_profile`, `verify_profile`, `load_profile_scorer`, `quantize_matrix_int8_symmetric`), [`src/microllm/cli.py`](../src/microllm/cli.py), and [`src/microllm/server_models.py`](../src/microllm/server_models.py) (`ProfilePullRequest`)
 - **Nature of the Approximation**:
-  - `microllm pull <profile>` now supports `--from-hub` (`pull_profile(..., from_hub=True)` and `POST /v1/profiles/pull {"from_hub": true}`), which attempts `huggingface_hub.hf_hub_download` when available and falls back cleanly to local deterministic symmetric INT8 quantization (`quantize_matrix_int8_symmetric`, `MSE <= 1e-4`) with SHA-256 verification (`Issue #87`).
+  - `pull_profile(..., allow_synthetic_weights=False)` now enforces a strict default (`Issue #313`): without `from_hub=True` or `allow_synthetic_weights=True`, it never writes synthetic Gaussian `.npz` weights and returns `"installed": False` (`weights_kind="none"`), while `microllm pull <profile>` exits with status `1` and an explicit diagnostic on `stderr` unless `--from-hub` or `--allow-synthetic` is supplied.
+  - When `from_hub=True` fetches a real ONNX model, `pull_profile` records `weights_kind="onnx_int8"`, `onnx_model_path`, and SHA-256 checksum, verified directly by `verify_profile` without requiring a `.npz` bundle. Synthetic Gaussian INT8 generation (`weights_kind="synthetic_gaussian_int8"`) is strictly opt-in (`allow_synthetic_weights=True`, `# shortcut:` annotated), and `load_profile_scorer` tags returned wrappers with `is_synthetic_weights` and `is_neural_cross_encoder`.
 - **Justification & Impact**:
-  - Guarantees that `microllm pull` and `load_profile_scorer` work both online with HuggingFace Hub and offline in CI/CD in under 50 ms.
+  - Eliminates silent installation of random Gaussian projection weights under `microllm pull` / `POST /v1/profiles/pull` while keeping deterministic offline CI testing available via explicit `allow_synthetic_weights=True` / `--allow-synthetic`.
 - **Removal Condition**:
-  - Pass `--from-hub` (`microllm pull fast-cpu-int8 --from-hub`) when downloading remote Hub weights.
+  - Pass `--from-hub` (`microllm pull fast-cpu-int8 --from-hub`) to download and verify authentic ONNX INT8 model weights from Hugging Face Hub.
 
 ---
 
-### APP-004 — Lexical Negation and Exemption Heuristics in `evaluate_noul`
-- **Target Files**: [`src/microllm/backends/fast_encoder.py`](../src/microllm/backends/fast_encoder.py) and [`src/microllm/backends/prefill_llm.py`](../src/microllm/backends/prefill_llm.py)
+### APP-004 — Lexical Negation/Exemption Heuristics & Cross-Encoder Escalation in `evaluate_noul`
+- **Target Files**: [`src/microllm/backends/fast_encoder.py`](../src/microllm/backends/fast_encoder.py) (`NoulCalibrationConfig`, `FastEncoderBackend.evaluate_noul`, `_score_nli_pair`, `_score_qa_passage`, `_adjust_proposition_probability`) and [`src/microllm/backends/prefill_llm.py`](../src/microllm/backends/prefill_llm.py)
 - **Nature of the Approximation**:
-  - To compensate for bag-of-words cosine similarity insensitivity to polarity inversions (e.g., `"not urgent"`, `"without approval"`, `"unless exempted"`), `evaluate_noul` uses structured `Premise/Hypothesis` and `Passage/Question` separation (`RCA-028`), clause-local negation (`RCA-029`), and exemption markers (`neg_markers`, `exemption_markers`, `policy_false_markers`) to modulate `p_true`.
+  - To compensate for bag-of-words cosine similarity insensitivity to polarity inversions (e.g., `"not urgent"`, `"without approval"`, `"unless exempted"`), `FastEncoderBackend.evaluate_noul` decomposes structured `Premise/Hypothesis`, `Passage/Question`, and `Context/Claim` inputs via `_NOUL_PAIR_SCHEMAS` / `_decompose_noul_input` (`RCA-028`) and routes proposition scoring through named `NoulCalibrationConfig` heuristics (`_score_nli_pair`, `_score_qa_passage`, `_adjust_proposition_probability`, `# shortcut:` annotated) (`Issue #313`).
+  - `_is_neural_logit_scorer` bypasses these lexical heuristics strictly for genuine neural cross-encoders (`is_neural_cross_encoder=True` or `entailment_idx is not None`, never `is_synthetic_weights=True`), emitting `"x_gear_used": "gear1_cross_encoder"`. When `cross_encoder_scorer` is configured and Gear-1 confidence falls below `0.15` or exceeds `cpu_budget_ms`, `evaluate_noul` escalates to `_score_with_cross_encoder` (`"x_gear_used": "gear2_cross_encoder"`, `"x_escalated_to_cross_encoder": True`).
 - **Justification & Impact**:
-  - Fixes 100% of polarity inversion and regulatory double-negation cases in `DecisionPivot` and lifts `MultiNLI` (`+7.75%`) and `BoolQ` (`+2.17%`) across `13,085` full-split NLI/QA rows.
+  - Fixes 100% of polarity inversion and regulatory double-negation cases in `DecisionPivot`, lifts `MultiNLI` (`+7.75%`) and `BoolQ` (`+2.17%`), eliminates scattered magic constants, and provides clean Gear-2 cross-encoder escalation without weakening synthetic offline test wrappers.
 - **Removal Condition**:
-  - Automatically bypass the heuristic adjustment when a full NLI cross-attention encoder (`DeBERTa-v3` / `ModernBERT`) is provided as `logit_scorer`.
+  - Pass a genuine ONNX/HF NLI cross-encoder as `logit_scorer` (or attach `cross_encoder_scorer`) to replace or escalate beyond Gear-1 lexical heuristics.
 
 ---
 
@@ -2222,14 +2240,14 @@ $$
 
 ---
 
-### APP-018 — Fast Surface Heuristics vs. Deep Cross-Attention in FastEncoder & Standalone Guardrails
-- **Target Files**: [`src/microllm/backends/fast_encoder.py`](../src/microllm/backends/fast_encoder.py), [`src/microllm/backends/base.py`](../src/microllm/backends/base.py), [`src/microllm/server.py`](../src/microllm/server.py) (`guardrail_endpoint`)
+### APP-018 — Fast Surface Heuristics vs. Deep Cross-Attention in FastEncoder & Standalone Guardrails (`guardrail_engine.py`)
+- **Target Files**: [`src/microllm/backends/fast_encoder.py`](../src/microllm/backends/fast_encoder.py), [`src/microllm/backends/base.py`](../src/microllm/backends/base.py), [`src/microllm/guardrail_engine.py`](../src/microllm/guardrail_engine.py) (`evaluate_guardrail_in_process`, `DANGEROUS_COMMAND_REGEX`), and [`src/microllm/server.py`](../src/microllm/server.py) (`guardrail_endpoint`)
 - **Nature of the Approximation**:
-  - FastEncoder and the `/v1/guardrail` endpoint rely on deterministic `BLAKE2b` token hashing, bag-of-concepts projection, and lexical boundary heuristics rather than a 12-layer deep transformer with multi-head cross-attention.
+  - FastEncoder and the HTTP-independent guardrail domain engine (`guardrail_engine.py`, `# shortcut:` annotated) rely on deterministic `BLAKE2b` token hashing, bag-of-concepts projection, regex safety patterns (`DANGEROUS_COMMAND_REGEX`), and lexical boundary heuristics rather than a 12-layer deep transformer with multi-head cross-attention (`Issue #313`).
 - **Justification & Impact**:
-  - Enables sub-millisecond execution (`0.076 ms` to `0.527 ms` on single-thread CPU), zero external GPU dependencies, and zero API cost. The measured trade-off is lower zero-shot accuracy on adversarial logic puzzles (`ChoiceBench` 23.2%) and lower recall on role-play/fictional jailbreaks (`WildGuardMix` 28.3%).
+  - Enables sub-millisecond execution (`0.076 ms` to `0.527 ms` on single-thread CPU) without importing FastAPI/Starlette in in-process callers (`guard.py`, `mcp_server.py`, `benchmarks.py`), zero external GPU dependencies, and zero API cost. The measured trade-off is lower zero-shot accuracy on adversarial logic puzzles (`ChoiceBench` 23.2%) and lower recall on role-play/fictional jailbreaks (`WildGuardMix` 28.3%).
 - **Removal Condition**:
-  - Enable the StartLux dual-gear cascade (`DualGearCascadeBackend` with `AnyJevPrefillBackend` or local SLM prefill connectors via `vLLM`/`llama.cpp`) to escalate ambiguous/low-confidence queries ($\tau < 0.45$) to System-2.
+  - Attach `FastEncoderBackend(..., cross_encoder_scorer=...)` or enable the StartLux dual-gear cascade (`DualGearCascadeBackend` with `AnyJevPrefillBackend` or local SLM prefill connectors via `vLLM`/`llama.cpp`) to escalate ambiguous/low-confidence queries ($\tau < 0.45$) to System-2.
 
 ---
 
@@ -2245,14 +2263,14 @@ $$
 
 ---
 
-### APP-020 — Fixed Default Split Conformal Quantile ($\hat{q}_{1-\alpha} = 0.72$) for Zero-Calibration `MicroLLMGuard` Action Abstention
-- **Target Files**: [`src/microllm/guard.py`](../src/microllm/guard.py)
+### APP-020 — Fixed Default Split Conformal Quantile ($\hat{q}_{1-\alpha} = 0.72$) & Domain Recalibration (`>= 200` Samples) in `MicroLLMGuard`
+- **Target Files**: [`src/microllm/guard.py`](../src/microllm/guard.py) (`GuardConfig.conformal_q_hat`, `MIN_RECALIBRATION_SAMPLES`, `MicroLLMGuard.recalibrate`, `MicroLLMGuard.recalibrate_from_probabilities`)
 - **Nature of the Approximation**:
-  - Out-of-the-box `MicroLLMGuard` initializes its 3-way (`allow`, `escalate`, `block`) `SplitConformalCalibrator` with a default quantile $\hat{q}_{1-\alpha} = 0.72$ (`conformal_alpha = 0.10`) so gray-zone review-band tool calls emit multi-label prediction sets (`abstain = True`) without requiring an operator calibration dataset on first run.
+  - Out-of-the-box `MicroLLMGuard` initializes its 3-way (`allow`, `escalate`, `block`) `SplitConformalCalibrator` with a default quantile $\hat{q}_{1-\alpha} = 0.72$ (`conformal_alpha = 0.10`, `# shortcut:` annotated) so gray-zone review-band tool calls emit multi-label prediction sets (`abstain = True`) without requiring an operator calibration dataset on first run.
 - **Justification & Impact**:
   - Preserves zero-setup offline CPU latency (`< 5 ms`) and deterministic abstention on ambiguous infrastructure mutations and certainty-claim hijacks while keeping clearly benign and clearly destructive tool calls at singleton sets.
 - **Removal Condition**:
-  - Operators with labeled production tool-call logs can refit `guard._action_conformal.fit(cal_probs, cal_labels)` (or `fit_mondrian`) to tighten finite-sample coverage guarantees for their organization's exact tool distribution.
+  - Operators with labeled domain tool-call logs now call `guard.recalibrate(requests, labels)` or `guard.recalibrate_from_probabilities(probabilities, labels)` enforcing `MIN_RECALIBRATION_SAMPLES = 200` (`ValueError` on `< 200` samples), refitting `SplitConformalCalibrator` and updating `guard.calibration_metadata` (`calibrated=True`, `sample_count`, `conformal_q_hat`, `empirical_coverage`) (`Issue #313`).
 
 ---
 
@@ -2275,6 +2293,17 @@ $$
   - Allows every contributor and GitHub Actions runner to execute and verify all three `test_db` workflows on CPU in `< 3 s` without starting MariaDB or PostgreSQL containers while matching live `test_db` column schemas identically.
 - **Removal Condition**:
   - Add an optional Docker Compose CI integration workflow running against live `test_db` MariaDB/PostgreSQL 18 containers, and call `SplitConformalCalibrator.fit()` on labeled domain calibration rows for production Sirene deployments.
+
+---
+
+### APP-023 — Static `EXTERNAL_BASELINES_REFERENCE` Provenance Snapshots & Live Runner Hooks (`Issue #313`)
+- **Target File**: [`src/microllm/pareto_benchmark.py`](../src/microllm/pareto_benchmark.py) (`EXTERNAL_BASELINES_REFERENCE`, `register_external_baseline_hook`, `evaluate_external_baselines`, `build_comparative_telemetry_report`)
+- **Nature of the Approximation**:
+  - In offline CI runs without live GPU/SLM inference runners, `EXTERNAL_BASELINES_REFERENCE` (`"llama-3.2-1b-instruct-q4"`, `"distilbert-base-uncased"`) provides static reference snapshots enriched with explicit `"provenance"` metadata (`measurement_type`, `measured_on_utc`, `dataset`, `runner_backend`, `reproduction_command`, `is_live_measured: False`, `# shortcut:` annotated) rather than invoking live external models on every test run.
+- **Justification & Impact**:
+  - Preserves deterministic offline Pareto comparisons (`< 1 s` CPU) with full methodological provenance and zero implicit external LLM dependencies.
+- **Removal Condition**:
+  - Register live `ExternalBaselineHook` callbacks via `register_external_baseline_hook()` (or pass `live_hooks` to `evaluate_external_baselines()` / `build_comparative_telemetry_report()`) to replace reference snapshots with live measured engine metrics (`is_live_measured: True`).
 
 ---
 
@@ -2960,9 +2989,9 @@ $$
 
 #### IDEA-050 — Non-Blocking Async Model Singletons & Lock Re-Entrancy in Background Benchmark Runs
 - **Pillar**: 4. System Engineering & Serving / Governance
-- **Status**: Proposed / Roadmap
+- **Status**: Partially Implemented (`ACT-139` / Issue `#313`: app-scoped `asyncio.Lock`s & backend caches on `app.state`; actor-worker cancellation queue remains Proposed)
 - **Origin / Need**:
-  - Identified during `ACT-106` (`Issue #237` / `RCA-084`) — while `/v1/benchmark/run` enforces strict mutual exclusion via `asyncio.Lock` to return HTTP 409 Conflict under concurrent runs, future high-concurrency production deployments will benefit from re-entrant lock semantics, cancellation queues, and asynchronous worker actors.
+  - Identified during `ACT-106` (`Issue #237` / `RCA-084`) and hardened in `Issue #313`: `create_app()` now binds `app.state.benchmark_lock`, `app.state.model_loading_lock`, `app.state.neural_backends`, and `app.state.cascade_backends` per FastAPI app instance (with `WeakKeyDictionary` per-loop locking for module-level helpers) instead of module-level `asyncio.Lock()` singletons, eliminating cross-event-loop `RuntimeError`s; future high-concurrency deployments will also benefit from worker actors and cancellation queues.
 - **Proposed Architecture**:
   1. Implement an actor-pattern singleton manager to decouple ONNX runtime model inference workers from HTTP event loop task dispatching, preventing GIL contention during high-throughput multi-client evaluation.
   2. Implement re-entrant `asyncio.Lock` and non-blocking background task cancellation queues for `/v1/benchmark/run` and long-running calibration workloads.

@@ -12,17 +12,18 @@ import argparse
 from dataclasses import asdict
 from datetime import datetime, timezone
 import json
-import os
+import logging
 from pathlib import Path
-import platform
 import sys
 import time
 from typing import Any, Callable, Sequence
 
-import numpy as np
-import scipy
-
+from microllm.benchmark_telemetry import (
+    collect_host_environment,
+    compute_latency_percentiles,
+)
 from microllm.benchmarks import run_benchmark_suite
+from microllm.guardrail_engine import atomic_write_json
 from microllm.dataset_adapters import (
     build_external_datasets_corpus,
     build_hf_jev_models_corpus,
@@ -139,19 +140,7 @@ FAST_BENCHMARK_SUITE_IDS: tuple[str, ...] = tuple(
 
 def collect_system_environment() -> dict[str, Any]:
     """Collect reproducible host hardware, OS, and Python runtime telemetry."""
-    return {
-        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-        "platform": platform.platform(),
-        "system": platform.system(),
-        "release": platform.release(),
-        "machine": platform.machine(),
-        "processor": platform.processor() or "x86_64/ARM64 CPU",
-        "cpu_count_logical": os.cpu_count() or 1,
-        "python_version": platform.python_version(),
-        "numpy_version": np.__version__,
-        "scipy_version": scipy.__version__,
-        "compute_device": "CPU Only (0% GPU / 0% NPU)",
-    }
+    return collect_host_environment()
 
 
 def _run_suite_eval_540(bench_dir: Path, save_artifacts: bool) -> dict[str, Any]:
@@ -349,6 +338,8 @@ def _run_suite_rca_non_regression() -> dict[str, Any]:
     passed_cnt = sum(1 for r in res_dicts if r["non_regression_passed"])
     p50_arr = [float(r["latency_p50_ms"]) for r in res_dicts]
     p95_arr = [float(r["latency_p95_ms"]) for r in res_dicts]
+    p50_stats = compute_latency_percentiles(p50_arr, decimals=3)
+    p95_stats = compute_latency_percentiles(p95_arr, decimals=3)
     return {
         "suite_id": "rca_non_regression",
         "title": "15 Sequential RCA Non-Regression Verifications (RCA-001..RCA-015)",
@@ -356,8 +347,8 @@ def _run_suite_rca_non_regression() -> dict[str, Any]:
         "total_decisions": total * 2,
         "primary_accuracy": round(passed_cnt / float(max(1, total)), 4),
         "secondary_metric": f"{passed_cnt}/{total} RCAs Non-Regression PASS",
-        "p50_latency_ms": round(float(np.median(p50_arr)), 3) if p50_arr else 0.0,
-        "p95_latency_ms": round(float(np.max(p95_arr)), 3) if p95_arr else 0.0,
+        "p50_latency_ms": p50_stats["p50_ms"],
+        "p95_latency_ms": p95_stats["max_ms"],
         "elapsed_ms": elapsed_ms,
         "passed": passed_cnt == total,
         "artifact": "src/microllm/rca_runner.py",
@@ -421,9 +412,9 @@ def _run_suite_pareto_all_engines(
     if save_artifacts:
         pareto_out = bench_dir / "pareto_benchmark_results.json"
         try:
-            pareto_out.write_text(json.dumps(rep, indent=2, ensure_ascii=False), encoding="utf-8")
-        except Exception:
-            pass
+            atomic_write_json(pareto_out, rep, indent=2)
+        except OSError as exc:
+            logging.getLogger(__name__).warning("Failed to persist pareto artifact %s: %s", pareto_out, exc)
 
     return {
         "suite_id": "pareto_all_engines",
@@ -522,9 +513,9 @@ def ensure_artifact_timestamp_utc(file_path: Path, timestamp: str | None = None)
         data = json.loads(file_path.read_text(encoding="utf-8"))
         if isinstance(data, dict) and "timestamp_utc" not in data:
             data["timestamp_utc"] = timestamp or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            file_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    except Exception:
-        pass
+            atomic_write_json(file_path, data, indent=2)
+    except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        logging.getLogger(__name__).debug("Skipping timestamp update for %s: %s", file_path, exc)
 
 
 def run_all_benchmark_suites(
@@ -606,11 +597,7 @@ def run_all_benchmark_suites(
             if resolved_master_out is not None
             else (bench_dir / "all_benchmarks_master_report.json")
         )
-        target_master.parent.mkdir(parents=True, exist_ok=True)
-        target_master.write_text(
-            json.dumps(master_report, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+        atomic_write_json(target_master, master_report, indent=2)
 
     if save_artifacts:
         for spec in ALL_BENCHMARK_SUITES_SPEC:

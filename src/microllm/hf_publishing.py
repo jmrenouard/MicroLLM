@@ -19,9 +19,10 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
-import socket
+import sys
 import threading
 from typing import Any
 
@@ -32,6 +33,8 @@ from microllm.registry import (
     get_cache_dir,
     quantize_matrix_int8,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class MicroLLMMultilingualBenchmarksAdapter(BaseDatasetAdapter):
@@ -131,35 +134,35 @@ MODEL_PUBLISH_ALIASES: dict[str, str] = {
 
 
 _SOCKET_GUARD_LOCK = threading.Lock()
-_ORIG_SOCKET_CONNECT: Any = None
 _GUARDED_THREADS: dict[int, int] = {}
+_AUDIT_HOOK_INSTALLED: bool = False
 
 
-def _guarded_connect(self: socket.socket, *args: Any, **kwargs: Any) -> Any:
-    tid = threading.get_ident()
-    with _SOCKET_GUARD_LOCK:
-        is_guarded = _GUARDED_THREADS.get(tid, 0) > 0
-        orig_connect = _ORIG_SOCKET_CONNECT
-    if is_guarded:
-        raise RuntimeError(f"Socket connection blocked by 100% offline isolation: {args}")
-    if orig_connect is not None:
-        return orig_connect(self, *args, **kwargs)
-    return socket.socket.connect(self, *args, **kwargs)
+def _offline_socket_audit_hook(event: str, args: tuple[Any, ...]) -> None:
+    """Thread-scoped sys.addaudithook blocking socket.connect only on guarded threads."""
+    if event == "socket.connect":
+        tid = threading.get_ident()
+        with _SOCKET_GUARD_LOCK:
+            is_guarded = _GUARDED_THREADS.get(tid, 0) > 0
+        if is_guarded:
+            raise RuntimeError(
+                f"Socket connection blocked by 100% offline isolation: {args[1:]}"
+            )
 
 
 @contextmanager
 def guard_sockets() -> Generator[None, None, None]:
-    """Thread-isolated, re-entrant context manager enforcing 100% offline isolation by intercepting socket connections.
+    """Thread-isolated, re-entrant context manager enforcing 100% offline isolation via audit hook.
 
     Restricts socket connections strictly on the calling thread, leaving concurrent
-    threads running non-benchmark operations unaffected.
+    threads running non-benchmark operations and `socket.socket.connect` untouched.
     """
-    global _ORIG_SOCKET_CONNECT
+    global _AUDIT_HOOK_INSTALLED
     tid = threading.get_ident()
     with _SOCKET_GUARD_LOCK:
-        if _ORIG_SOCKET_CONNECT is None:
-            _ORIG_SOCKET_CONNECT = socket.socket.connect
-            socket.socket.connect = _guarded_connect  # type: ignore[assignment,method-assign]
+        if not _AUDIT_HOOK_INSTALLED:
+            sys.addaudithook(_offline_socket_audit_hook)
+            _AUDIT_HOOK_INSTALLED = True
         _GUARDED_THREADS[tid] = _GUARDED_THREADS.get(tid, 0) + 1
     try:
         yield
@@ -170,9 +173,6 @@ def guard_sockets() -> Generator[None, None, None]:
                 _GUARDED_THREADS.pop(tid, None)
             else:
                 _GUARDED_THREADS[tid] = cur_depth
-            if not _GUARDED_THREADS and _ORIG_SOCKET_CONNECT is not None:
-                socket.socket.connect = _ORIG_SOCKET_CONNECT  # type: ignore[assignment,method-assign]
-                _ORIG_SOCKET_CONNECT = None
 
 
 def mask_token(token: str | None) -> str:
@@ -260,12 +260,15 @@ def _resolve_token_from_keepass() -> str | None:
 
         kp = PyKeePass(str(db_path), keyfile=str(key_path))
 
-        # Check entry 'hugginface token' first
-        entry_tok = kp.find_entries(title="hugginface token", first=True)
-        if entry_tok:
-            for field in (entry_tok.username, entry_tok.password):
-                if field and field.strip().startswith("hf_"):
-                    return field.strip()
+        # Check both canonical spelling ('huggingface token') and legacy typo ('hugginface token')
+        for title in ("huggingface token", "hugginface token"):
+            entry_tok = kp.find_entries(title=title, first=True)
+            if entry_tok:
+                for field in (entry_tok.username, entry_tok.password):
+                    if field and field.strip().startswith("hf_"):
+                        return field.strip()
+                if entry_tok.password and entry_tok.password.strip():
+                    return entry_tok.password.strip()
 
         # Check entry 'huggingface.co'
         entry_co = kp.find_entries(title="huggingface.co", first=True)
@@ -275,7 +278,8 @@ def _resolve_token_from_keepass() -> str | None:
             if entry_co.username and entry_co.username.strip().startswith("hf_"):
                 return entry_co.username.strip()
 
-    except Exception:
+    except Exception as exc:
+        logger.warning("Failed to open or read KeePass vault at %s: %s", db_path, exc)
         return None
 
     return None
