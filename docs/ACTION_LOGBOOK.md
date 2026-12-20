@@ -17,6 +17,19 @@
 
 ## 2. Completed Actions (`COMPLETED`)
 
+### ACT-141 — Enforce Semantic Dependency Floor Checks (`Issue #317`) and Process Dependabot Pull Requests (`#303`–`#312`)
+- **Timestamp**: `2026-12-20T22:58:27Z`
+- **Issue / Branch**: `#317` (`fix/issue-317-semantic-dep-floor-checks`)
+- **Request**: Review and merge all 10 open Dependabot pull requests (`#303`–`#312`), resolving CI failures caused by exact substring version pins while preserving minimum-version floor guarantees and running dedicated PR-scoped `/ponytail-review` gates.
+- **Changes**:
+  - **Wave 1 Dependabot Merges**: Performed dedicated PR-scoped `/ponytail-review` evaluations (`Verdict: Ship.`) and merged the 5 non-conflicting green PRs into `main` (`#305` `onnxruntime>=1.24.3`, `#307` `pydantic>=2.14.4`, `#310` `gradio>=6.32.0`, `#311` `flake8>=7.4.1`, `#312` `mkdocs-material>=9.7.7`).
+  - **Semantic Minimum-Version Floor Checks (`tests/test_packaging_ci.py`)**: Replaced exact raw substring checks in `test_dependabot_integrated_dependencies_and_actions` with PEP 503 / TOML floor enforcement (`_normalize_pkg_name`, `_parse_version_tuple`, `_version_gte`, `_collect_requirement_strings`, `_extract_min_versions`, `_assert_dependency_floors`) covering all 10 Issue `#51` baselines (`setuptools>=84.0.0`, `fastapi>=0.146.0`, `uvicorn>=0.54.0`, `httpx>=0.28.1`, `numpy>=2.2.6`, `scipy>=1.15.3`, `torch>=2.14.1`, `transformers>=5.20.1`, `pytest>=9.1.1`, `pytest-cov>=7.1.0`), and added `test_dependency_floor_checker_rejects_downgrade_and_missing` verifying downgrades and missing packages raise `AssertionError`.
+  - **Governance Registers (`docs/RCA_REGISTER.md`, `docs/ACTION_LOGBOOK.md`)**: Logged `RCA-104` documenting why Dependabot PRs `#303`, `#304`, `#306`, and `#308` failed exact string checks, and recorded `ACT-141` tracking Wave 1 completions and Wave 3 rebases/merges (`#303`, `#304`, `#306`, `#308`, `#309`) pending PR merge.
+- **Result**:
+  - Targeted tests (`tests/test_packaging_ci.py`, `tests/test_project_governance_rules.py`, `tests/test_docs_math_syntax.py`) passed: **`29 passed, 0 failed`**.
+  - `flake8 tests/test_packaging_ci.py --max-line-length=127` exited `0`.
+  - Full uninstrumented test suite `pytest -q` (`NO_PROXY=127.0.0.1,localhost`) passed: **`1,491 passed, 0 failed`** (`91%` coverage across `11,509` statements measured in `--cov` run, where 1 `--cov`-overhead SLA jitter in `test_cli_benchmark_all_suites_fast_and_quick_flags` passed standalone and in full `pytest -q`).
+
 ### ACT-140 — Fix `microllm sync-space` Circular Import, Synchronize `0.5.0`, Author Release Docs & Publish `v0.5.0` (`Issue #315`, `PR #316`)
 - **Timestamp**: `2026-12-07T21:35:41Z`
 - **Issue / Branch**: `#315` / `PR #316` (`chore/issue-315-release-v0.5.0`)
