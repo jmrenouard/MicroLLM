@@ -17,6 +17,17 @@
 
 ## 2. Completed Actions (`COMPLETED`)
 
+### ACT-142 — Integrate Remaining Dependabot Dependency Bumps from Auto-Closed PRs `#303`, `#304`, `#306`, `#308`, `#309` (`Issue #319`)
+- **Timestamp**: `2026-12-20T23:09:11Z`
+- **Issue / Branch**: `#319` (`chore/issue-319-integrate-remaining-dependabot-bumps`)
+- **Request**: Integrate the remaining 5 minimum-version dependency updates after Dependabot automatically closed PRs `#303`, `#304`, `#306`, `#308`, and `#309` (`"no longer updatable"`) and deleted their remote branches following Wave 1 updates to `pyproject.toml`.
+- **Changes**:
+  - **Dependency Floor Bumps (`pyproject.toml`)**: Verified PyPI `requires_python >=3.10` and resolver compatibility with Wave 1 versions, and updated the 5 remaining minimum-version bounds: `setuptools>=84.0.0` -> `>=84.2.1` (`#304`), `fastapi>=0.146.0` -> `>=0.162.5` (`#303`), `httpx>=0.28.1` -> `>=0.29.0` (`#306`), `pymdown-extensions>=10.12` -> `>=12.3` (`#309`), and `pytest>=9.1.1` -> `>=9.2.0` (`#308`).
+  - **Governance Logbook (`docs/ACTION_LOGBOOK.md`)**: Recorded `ACT-142` documenting Wave 3 closure reconciliation and CI validation for Issue `#319`.
+- **Result**:
+  - Targeted tests (`tests/test_packaging_ci.py`, `tests/test_mkdocs_publishing.py`, `tests/test_project_governance_rules.py`, `tests/test_docs_math_syntax.py`) passed: **`43 passed, 0 failed`**.
+  - Full uninstrumented test suite `pytest -q` (`NO_PROXY=127.0.0.1,localhost`) passed: **`1,491 passed, 0 failed`**.
+
 ### ACT-141 — Enforce Semantic Dependency Floor Checks (`Issue #317`) and Process Dependabot Pull Requests (`#303`–`#312`)
 - **Timestamp**: `2026-12-20T22:58:27Z`
 - **Issue / Branch**: `#317` (`fix/issue-317-semantic-dep-floor-checks`)
