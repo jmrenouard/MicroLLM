@@ -42,7 +42,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-onnx = ["onnxruntime>=1.16.0"]
+onnx = ["onnxruntime>=1.24.3"]
 torch = ["torch>=2.14.1", "transformers>=5.20.1"]
 gradio = ["gradio>=5.0.0"]
 docs = [
