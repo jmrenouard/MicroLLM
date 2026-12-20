@@ -6,6 +6,8 @@ import pathlib
 import re
 from typing import Any
 
+import pytest
+
 try:
     import tomllib  # Python 3.11+
 except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
@@ -41,6 +43,87 @@ def _load_pyproject(path: pathlib.Path) -> dict[str, Any]:
             "classifiers": [line for line in raw.splitlines() if "::" in line],
         }
     }
+
+
+def _normalize_pkg_name(name: str) -> str:
+    """Normalize a Python package name per PEP 503."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _parse_version_tuple(version_str: str) -> tuple[int, ...]:
+    """Parse a dotted numeric version string into an integer tuple."""
+    cleaned = version_str.strip()
+    if not re.fullmatch(r"\d+(?:\.\d+)*", cleaned):
+        raise ValueError(f"Unsupported version format: {version_str!r}")
+    return tuple(int(part) for part in cleaned.split("."))
+
+
+def _version_gte(actual: tuple[int, ...], minimum: tuple[int, ...]) -> bool:
+    """Compare two version tuples using trailing zero padding."""
+    width = max(len(actual), len(minimum))
+    actual_padded = actual + (0,) * (width - len(actual))
+    minimum_padded = minimum + (0,) * (width - len(minimum))
+    return actual_padded >= minimum_padded
+
+
+def _collect_requirement_strings(pyproject_text: str) -> list[str]:
+    """Extract dependency requirement strings from pyproject.toml."""
+    if tomllib is not None:
+        data = tomllib.loads(pyproject_text)
+        reqs: list[str] = []
+        build_reqs = data.get("build-system", {}).get("requires", [])
+        if isinstance(build_reqs, list):
+            reqs.extend(str(item) for item in build_reqs)
+        project = data.get("project", {})
+        if isinstance(project, dict):
+            deps = project.get("dependencies", [])
+            if isinstance(deps, list):
+                reqs.extend(str(item) for item in deps)
+            opt_deps = project.get("optional-dependencies", {})
+            if isinstance(opt_deps, dict):
+                for group_deps in opt_deps.values():
+                    if isinstance(group_deps, list):
+                        reqs.extend(str(item) for item in group_deps)
+        return reqs
+
+    return [
+        match
+        for pattern in (
+            r'"([A-Za-z0-9_.-]+(?:\[[^\]]+\])?\s*>=\s*\d+(?:\.\d+)*[^"\n]*)"',
+            r"'([A-Za-z0-9_.-]+(?:\[[^\]]+\])?\s*>=\s*\d+(?:\.\d+)*[^'\n]*)'",
+        )
+        for match in re.findall(pattern, pyproject_text)
+    ]
+
+
+def _extract_min_versions(pyproject_text: str) -> dict[str, list[tuple[int, ...]]]:
+    """Map normalized package names to declared `>=` minimum-version tuples."""
+    mins: dict[str, list[tuple[int, ...]]] = {}
+    for req in _collect_requirement_strings(pyproject_text):
+        base_spec = req.split(";", 1)[0].strip()
+        pkg_match = re.match(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?\s*(.*)$", base_spec)
+        if not pkg_match:
+            continue
+        norm_pkg = _normalize_pkg_name(pkg_match.group(1))
+        spec_tail = pkg_match.group(2)
+        for ver_match in re.finditer(r">=\s*(\d+(?:\.\d+)*)", spec_tail):
+            mins.setdefault(norm_pkg, []).append(_parse_version_tuple(ver_match.group(1)))
+    return mins
+
+
+def _assert_dependency_floors(pyproject_text: str, floors: dict[str, str]) -> None:
+    """Assert each required package declares `>=` bounds at or above its baseline floor."""
+    declared_mins = _extract_min_versions(pyproject_text)
+    for pkg, floor_str in floors.items():
+        norm_pkg = _normalize_pkg_name(pkg)
+        min_versions = declared_mins.get(norm_pkg, [])
+        assert min_versions, f"Missing target dependency '{pkg}>={floor_str}' in pyproject.toml"
+        floor_tuple = _parse_version_tuple(floor_str)
+        for actual_tuple in min_versions:
+            assert _version_gte(actual_tuple, floor_tuple), (
+                f"Dependency '{pkg}' floor {'.'.join(map(str, actual_tuple))} "
+                f"is below baseline {floor_str}"
+            )
 
 
 def test_pyproject_metadata_for_pypi() -> None:
@@ -101,7 +184,6 @@ def test_pypi_workflow_supports_both_pypi_and_pipy_api_token_secrets() -> None:
     assert "lightpath-microllm" not in content
 
 
-
 def test_project_git_workflow_rules_registered() -> None:
     """Verify project rules for systematic GitHub Issue, Branch, PR, and Merge exist."""
     agents_md = ROOT / "AGENTS.md"
@@ -116,22 +198,21 @@ def test_project_git_workflow_rules_registered() -> None:
 
 
 def test_dependabot_integrated_dependencies_and_actions() -> None:
-    """Verify all 15 Dependabot dependency and GitHub Actions bumps are integrated (Issue #51)."""
+    """Verify all 15 Dependabot dependency and GitHub Actions baselines are preserved (Issue #51)."""
     pyproject_text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    expected_deps = [
-        "setuptools>=84.0.0",
-        "fastapi>=0.146.0",
-        "uvicorn>=0.54.0",
-        "httpx>=0.28.1",
-        "numpy>=2.2.6",
-        "scipy>=1.15.3",
-        "torch>=2.14.1",
-        "transformers>=5.20.1",
-        "pytest>=9.1.1",
-        "pytest-cov>=7.1.0",
-    ]
-    for dep in expected_deps:
-        assert dep in pyproject_text, f"Missing target dependency '{dep}' in pyproject.toml"
+    expected_min_deps = {
+        "setuptools": "84.0.0",
+        "fastapi": "0.146.0",
+        "uvicorn": "0.54.0",
+        "httpx": "0.28.1",
+        "numpy": "2.2.6",
+        "scipy": "1.15.3",
+        "torch": "2.14.1",
+        "transformers": "5.20.1",
+        "pytest": "9.1.1",
+        "pytest-cov": "7.1.0",
+    }
+    _assert_dependency_floors(pyproject_text, expected_min_deps)
 
     workflows_dir = ROOT / ".github" / "workflows"
     assert (workflows_dir / "ci.yml").is_file()
@@ -265,3 +346,48 @@ def test_all_version_surfaces_synchronized() -> None:
     assert f"microllm.__version__ == '{expected_version}'" in ci_workflow
 
 
+def test_dependency_floor_checker_rejects_downgrade_and_missing() -> None:
+    """Verify semantic floor check accepts Dependabot bumps and rejects downgrades or removals."""
+    upgraded_toml = """
+[build-system]
+requires = ["setuptools>=84.2.1", "wheel"]
+
+[project]
+dependencies = [
+    "fastapi>=0.162.5",
+    "httpx>=0.29.0",
+]
+
+[project.optional-dependencies]
+docs = ["pymdown-extensions>=12.3"]
+gradio = ["gradio>=6.32.0"]
+dev = ["pytest>=9.2", "gradio>=6.32.0", "pytest_cov>=7.1.0"]
+"""
+    _assert_dependency_floors(
+        upgraded_toml,
+        {
+            "setuptools": "84.0.0",
+            "fastapi": "0.146.0",
+            "httpx": "0.28.1",
+            "pymdown-extensions": "10.12.0",
+            "gradio": "5.0.0",
+            "pytest": "9.1.1",
+            "pytest-cov": "7.1.0",
+        },
+    )
+
+    downgraded_toml = upgraded_toml.replace("fastapi>=0.162.5", "fastapi>=0.145.9")
+    with pytest.raises(AssertionError, match="below baseline"):
+        _assert_dependency_floors(downgraded_toml, {"fastapi": "0.146.0"})
+
+    two_part_downgrade_toml = upgraded_toml.replace("pytest>=9.2", "pytest>=9.1")
+    with pytest.raises(AssertionError, match="below baseline"):
+        _assert_dependency_floors(two_part_downgrade_toml, {"pytest": "9.1.1"})
+
+    duplicate_extra_downgrade = upgraded_toml.replace('"gradio>=6.32.0",', '"gradio>=4.9.0",')
+    with pytest.raises(AssertionError, match="below baseline"):
+        _assert_dependency_floors(duplicate_extra_downgrade, {"gradio": "5.0.0"})
+
+    missing_pkg_toml = upgraded_toml.replace('"httpx>=0.29.0",\n', "")
+    with pytest.raises(AssertionError, match="Missing target dependency"):
+        _assert_dependency_floors(missing_pkg_toml, {"httpx": "0.28.1"})

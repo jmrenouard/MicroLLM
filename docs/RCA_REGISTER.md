@@ -1951,6 +1951,21 @@ $$
 
 ---
 
+### RCA-104 — Exact Substring Dependency Assertions in `test_packaging_ci.py` Blocking Dependabot Upgrades (`Issue #317`)
+- **Date / Linked Action**: `2026-12-20` (`ACT-141` / Issue `#317`)
+- **Observed Symptom**:
+  - Four Dependabot pull requests (`#303` `fastapi>=0.162.5`, `#304` `setuptools>=84.2.1`, `#306` `httpx>=0.29.0`, and `#308` `pytest>=9.2.0`) failed CI across `build-linux` and `Pytest (ubuntu-latest, 3.10/3.11/3.12)` with `AssertionError: Missing target dependency '<pkg>>=<old_version>' in pyproject.toml`, even though all upgraded packages passed runtime and unit tests.
+- **Root Cause Analysis (5 Whys)**:
+  1. *Why did legitimate Dependabot lower-bound upgrades fail CI?* Because `test_dependabot_integrated_dependencies_and_actions` in `tests/test_packaging_ci.py` checked exact raw substrings (`"setuptools>=84.0.0"`, `"fastapi>=0.146.0"`, `"httpx>=0.28.1"`, `"pytest>=9.1.1"`) against `pyproject.toml`.
+  2. *Why did those substring checks exist?* To prevent accidental dependency downgrades below the Issue `#51` baseline floors, which confused syntactic string equality with semantic lower-bound ordering (`>=`).
+- **Applied Change / Fix**:
+  - Replaced raw substring matching in [`tests/test_packaging_ci.py`](../tests/test_packaging_ci.py) with TOML/specifier extraction (`_collect_requirement_strings`, `_extract_min_versions`, `_parse_version_tuple`, `_version_gte`, `_assert_dependency_floors`) so all 10 Issue `#51` packages are verified to declare `>=` floors at or above their baseline minimums across every dependency section.
+  - Added `test_dependency_floor_checker_rejects_downgrade_and_missing` verifying that upgrades pass while version downgrades, duplicate-extra drops, or removed packages raise `AssertionError`.
+- **Result & Non-Regression Test**:
+  - Targeted `tests/test_packaging_ci.py` and full `pytest` suite pass locally (`0` failures), preserving minimum-version protection without blocking Dependabot floor bumps.
+
+---
+
 ## 2. Technical Dead-Ends & Abandoned Leads (`IMP`)
 
 ### IMP-001 — Rewarding the Group-Mean Prediction $\mathbb{E}_r[u(r)]$ in RLCD Training
