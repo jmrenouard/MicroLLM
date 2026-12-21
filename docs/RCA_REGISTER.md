@@ -1966,6 +1966,19 @@ $$
 
 ---
 
+### RCA-105 — Missing Root Crawl Files, Duplicate Homepage `<title>`, and Indexable Legacy Trees on `microllm.lightpath.fr` (`Issue #321`)
+- **Date / Linked Action**: `2026-12-21` (`ACT-143` / Issue `#321`)
+- **Observed Symptom**:
+  - `https://microllm.lightpath.fr/` returned `404` on `/robots.txt`, `/sitemap.xml`, and `/llms.txt`, emitted a duplicated homepage `<title>` (`MicroLLM Documentation - MicroLLM Documentation`), lacked OpenGraph/Twitter/JSON-LD tags, and left `v0.1.0`..`v0.4.1` and `main` indexable without `X-Robots-Tag`.
+- **Root Cause Analysis**:
+  - `scripts/build_versioned_docs.py` generated only per-version sitemaps and `.htaccess` redirects, `docs/index.md` `title: MicroLLM Documentation` matched `site_name` causing Material's `base.html` to duplicate `<title>`, and `mkdocs.yml` lacked `overrides/main.html`.
+- **Applied Change / Fix**:
+  - Added root `robots.txt`, `sitemap.xml` (`<sitemapindex>`), `llms.txt`, `BingSiteAuth.xml`, root `Cache-Control`, and `X-Robots-Tag: noindex, follow` on `/main/`, `/dev/`, `/master/`, and superseded release dirs in `scripts/build_versioned_docs.py`; added `overrides/main.html` and `on_page_context()` in `scripts/mkdocs_hooks.py` with parameterized `CF_BEACON_TOKEN`.
+- **Result & Non-Regression Test**:
+  - Verified in `tests/test_mkdocs_publishing.py` (`test_build_versioned_docs_end_to_end_worktree_and_v041`, `test_mkdocs_hooks_seo_and_cf_beacon_parameterization`), `mkdocs build --strict`, and live HTTP/HTML checks.
+
+---
+
 ## 2. Technical Dead-Ends & Abandoned Leads (`IMP`)
 
 ### IMP-001 — Rewarding the Group-Mean Prediction $\mathbb{E}_r[u(r)]$ in RLCD Training

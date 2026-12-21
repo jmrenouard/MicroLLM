@@ -655,6 +655,10 @@ def test_build_versioned_docs_end_to_end_worktree_and_v041(tmp_path: Path) -> No
         out_dir / "versions.json",
         out_dir / "index.html",
         out_dir / ".htaccess",
+        out_dir / "robots.txt",
+        out_dir / "sitemap.xml",
+        out_dir / "llms.txt",
+        out_dir / "BingSiteAuth.xml",
         out_dir / "latest" / "index.html",
         out_dir / "dev" / "index.html",
         out_dir / "main" / "index.html",
@@ -678,6 +682,36 @@ def test_build_versioned_docs_end_to_end_worktree_and_v041(tmp_path: Path) -> No
     htaccess_text = (out_dir / ".htaccess").read_text(encoding="utf-8")
     assert "/v0.4.1/$1" in htaccess_text
     assert "/main/$1" in htaccess_text
+    assert 'X-Robots-Tag "noindex, follow"' in htaccess_text
+    assert 'Cache-Control "no-cache, no-store, must-revalidate"' in htaccess_text
+
+    robots_text = (out_dir / "robots.txt").read_text(encoding="utf-8")
+    assert "Disallow: /main/" in robots_text
+    assert "Disallow: /dev/" in robots_text
+    assert "Disallow: /master/" in robots_text
+    assert "Sitemap: https://microllm.lightpath.fr/sitemap.xml" in robots_text
+
+    sitemap_text = (out_dir / "sitemap.xml").read_text(encoding="utf-8")
+    assert "<sitemapindex" in sitemap_text
+    assert "<loc>https://microllm.lightpath.fr/v0.4.1/sitemap.xml</loc>" in sitemap_text
+
+    llms_text = (out_dir / "llms.txt").read_text(encoding="utf-8")
+    assert "https://microllm.lightpath.fr/v0.4.1/" in llms_text
+    assert "https://microllm.lightpath.fr/sitemap.xml" in llms_text
+
+    bing_text = (out_dir / "BingSiteAuth.xml").read_text(encoding="utf-8")
+    assert "26999CE6D22B64092F4F3CB9159AC386" in bing_text
+
+    v041_html = (out_dir / "v0.4.1" / "index.html").read_text(encoding="utf-8")
+    title_match = re.search(r"<title>(.*?)</title>", v041_html, re.DOTALL)
+    assert title_match is not None
+    title_val = title_match.group(1).strip()
+    assert len(title_val) <= 60
+    assert "MicroLLM Documentation - MicroLLM Documentation" not in title_val
+    assert 'property="og:title"' in v041_html
+    assert 'name="twitter:card"' in v041_html
+    assert '"@type": "SoftwareApplication"' in v041_html
+    assert "cloudflareinsights.com" not in v041_html
 
     outreach_hits = [
         p.relative_to(out_dir).as_posix()
@@ -692,6 +726,49 @@ def test_build_versioned_docs_end_to_end_worktree_and_v041(tmp_path: Path) -> No
         if p.is_file() and (p.suffix.lower() in {".kdbx", ".keyx"} or p.as_posix().endswith(".pdf"))
     ]
     assert not vault_or_pdf_hits, f"Excluded vault or PDF files leaked into built output: {vault_or_pdf_hits}"
+
+
+def test_mkdocs_hooks_seo_and_cf_beacon_parameterization(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify on_page_context SEO metadata, SoftwareApplication/TechArticle JSON-LD, and CF_BEACON_TOKEN."""
+    hooks = _load_script_module("mkdocs_hooks", HOOKS_SCRIPT_PATH)
+    monkeypatch.delenv("CF_BEACON_TOKEN", raising=False)
+    cfg = _AttrDict(
+        {
+            "site_name": "MicroLLM Documentation",
+            "site_description": "Fast CPU decision engine.",
+            "site_url": "https://microllm.lightpath.fr/v0.5.0/",
+            "repo_url": "https://github.com/jmrenouard/MicroLLM",
+            "extra": {},
+        }
+    )
+
+    class _Page:
+        def __init__(self, is_home: bool, title: str, url: str) -> None:
+            self.is_homepage = is_home
+            self.title = title
+            self.canonical_url = url
+            self.meta = {}
+
+    home_ctx = hooks.on_page_context(
+        {}, _Page(True, "MicroLLM Documentation", "https://microllm.lightpath.fr/v0.5.0/"), cfg, None
+    )
+    assert len(home_ctx["seo"]["html_title"]) <= 60
+    assert "MicroLLM Documentation - MicroLLM Documentation" not in home_ctx["seo"]["html_title"]
+    assert home_ctx["seo"]["cf_beacon_token"] == ""
+    assert '"@type": "SoftwareApplication"' in home_ctx["seo"]["json_ld"]
+
+    monkeypatch.setenv("CF_BEACON_TOKEN", "0123456789abcdef0123456789abcdef")
+    sub_ctx = hooks.on_page_context(
+        {}, _Page(False, "Quickstart", "https://microllm.lightpath.fr/v0.5.0/01-tutorials/"), cfg, None
+    )
+    assert sub_ctx["seo"]["cf_beacon_token"] == "0123456789abcdef0123456789abcdef"
+    assert '"@type": "TechArticle"' in sub_ctx["seo"]["json_ld"]
+
+    monkeypatch.setenv("CF_BEACON_TOKEN", "invalid-token")
+    bad_ctx = hooks.on_page_context(
+        {}, _Page(True, "Home", "https://microllm.lightpath.fr/v0.5.0/"), cfg, None
+    )
+    assert bad_ctx["seo"]["cf_beacon_token"] == ""
 
 
 # ==============================================================================
@@ -718,6 +795,7 @@ def test_docs_publish_workflow_triggers_permissions_build_and_sftp_deploy() -> N
     for required_path in (
         "docs/**",
         "mkdocs.yml",
+        "overrides/**",
         "README.md",
         "BENCHMARKS.md",
         "CHANGELOG.md",
