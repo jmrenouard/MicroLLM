@@ -18,8 +18,11 @@ _SEMVER_TAG_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 _SAFE_REF_RE = re.compile(r"^[A-Za-z0-9._/\-]+$")
 _PRIVATE_OUTPUT_RE = re.compile(r"(?i)(outreach|\.(?:kdbx|keyx|pdf)$)")
 
+BING_SITE_AUTH_TOKEN = "26999CE6D22B64092F4F3CB9159AC386"
+
 ALWAYS_OVERLAY_FILES: tuple[str, ...] = (
     "mkdocs.yml",
+    "overrides/main.html",
     "scripts/mkdocs_hooks.py",
     "docs/stylesheets/extra.css",
     "docs/javascripts/katex.js",
@@ -30,6 +33,7 @@ FALLBACK_OVERLAY_FILES: tuple[str, ...] = (
     "docs/assets/logo.svg",
     "docs/assets/header-banner.svg",
     "docs/assets/lightpath-logo.svg",
+    "docs/assets/microllm_thumbnail_v100.jpg",
 )
 
 
@@ -126,10 +130,75 @@ def render_redirect_html(
     )
 
 
+def render_robots_txt(base_url: str) -> str:
+    """Render root `robots.txt` disallowing dev branches and pointing to root `sitemap.xml`."""
+    clean_base = base_url.rstrip("/")
+    return (
+        "User-agent: *\n"
+        "Allow: /\n"
+        "Disallow: /main/\n"
+        "Disallow: /dev/\n"
+        "Disallow: /master/\n"
+        "\n"
+        f"Sitemap: {clean_base}/sitemap.xml\n"
+    )
+
+
+def render_root_sitemap_xml(base_url: str, latest_version: str) -> str:
+    """Render root `<sitemapindex>` referencing the canonical latest-version `sitemap.xml`."""
+    clean_base = base_url.rstrip("/")
+    clean_latest = latest_version.strip("/")
+    loc = html.escape(f"{clean_base}/{clean_latest}/sitemap.xml", quote=False)
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        "  <sitemap>\n"
+        f"    <loc>{loc}</loc>\n"
+        "  </sitemap>\n"
+        "</sitemapindex>\n"
+    )
+
+
+def render_bing_site_auth(token: str = BING_SITE_AUTH_TOKEN) -> str:
+    """Render `BingSiteAuth.xml` ownership verification file."""
+    clean_token = html.escape(token.strip(), quote=False)
+    return (
+        '<?xml version="1.0"?>\n'
+        "<users>\n"
+        f"\t<user>{clean_token}</user>\n"
+        "</users>\n"
+    )
+
+
+def render_llms_txt(base_url: str, latest_version: str) -> str:
+    """Render curated `/llms.txt` documentation guide for AI crawlers and LLMs."""
+    clean_base = base_url.rstrip("/")
+    clean_latest = latest_version.strip("/")
+    root = f"{clean_base}/{clean_latest}"
+    return f"""# MicroLLM Documentation
+
+> Fast, calibrated yes/no (`noul`), choice (`choice`), rating (`score`), multi-label (`multi`), and agent tool-guard decisions on CPU without calling an LLM.
+
+- Canonical Portal: {root}/
+- Sitemap: {clean_base}/sitemap.xml
+- Source Repository: https://github.com/jmrenouard/MicroLLM
+- Organization: LightPath SARL (https://www.lightpath.fr)
+
+## Core Documentation Sections
+- [Portal Home]({root}/): Benchmarks, capabilities, and System-1 dual-gear architecture
+- [Tutorials]({root}/01-tutorials/): Local server quickstart, Decision Studio calibration, and guard sandboxes
+- [How-To Guides]({root}/02-how-to-guides/): Docker deployment, ONNX profiles, LangGraph guardrails, and benchmarks
+- [Reference]({root}/03-reference/): Environment profiles, CLI commands, algorithms, and benchmark reports
+- [Explanation]({root}/04-explanation/): Dual-gear cascade topology, ADRs, and conformal calibration theory
+- [Changelog]({root}/CHANGELOG/): Release history and governance logs
+"""
+
+
 def render_htaccess(latest_version: str, main_version: str = "main") -> str:
-    """Render Apache `.htaccess` for IONOS with HTTPS enforcement, security headers, and version redirects."""
+    """Render Apache `.htaccess` for IONOS with HTTPS enforcement, security headers, noindex on legacy trees, and version redirects."""
     clean_latest = latest_version.strip("/")
     clean_main = main_version.strip("/")
+    escaped_latest = re.escape(clean_latest)
     return f"""# MicroLLM Versioned Documentation Apache Configuration (IONOS)
 Options -Indexes -MultiViews
 DirectoryIndex index.html
@@ -145,6 +214,12 @@ ErrorDocument 404 /{clean_latest}/404.html
   Header always set Referrer-Policy "strict-origin-when-cross-origin"
   Header always set Permissions-Policy "geolocation=(), microphone=(), camera=()"
   Header always set X-Frame-Options "SAMEORIGIN"
+  <If "%{{REQUEST_URI}} == '/'">
+    Header always set Cache-Control "no-cache, no-store, must-revalidate"
+  </If>
+  <If "%{{REQUEST_URI}} =~ m#^/(?:main|dev|master|v?\\d+\\.\\d+\\.\\d+)(?:/|$)# && %{{REQUEST_URI}} !~ m#^/{escaped_latest}(?:/|$)#">
+    Header always set X-Robots-Tag "noindex, follow"
+  </If>
   <FilesMatch "versions\\.json$">
     Header set Cache-Control "public, max-age=300, must-revalidate"
   </FilesMatch>
@@ -379,6 +454,22 @@ def build_versioned_site(
     latest_version = release_tags[0] if release_tags else "main"
     (resolved_out / ".htaccess").write_text(
         render_htaccess(latest_version=latest_version, main_version="main"),
+        encoding="utf-8",
+    )
+    (resolved_out / "robots.txt").write_text(
+        render_robots_txt(base_url=base_url),
+        encoding="utf-8",
+    )
+    (resolved_out / "sitemap.xml").write_text(
+        render_root_sitemap_xml(base_url=base_url, latest_version=latest_version),
+        encoding="utf-8",
+    )
+    (resolved_out / "llms.txt").write_text(
+        render_llms_txt(base_url=base_url, latest_version=latest_version),
+        encoding="utf-8",
+    )
+    (resolved_out / "BingSiteAuth.xml").write_text(
+        render_bing_site_auth(),
         encoding="utf-8",
     )
     (resolved_out / "index.html").write_text(

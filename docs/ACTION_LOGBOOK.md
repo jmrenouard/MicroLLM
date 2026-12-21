@@ -17,6 +17,13 @@
 
 ## 2. Completed Actions (`COMPLETED`)
 
+### ACT-143 — Technical SEO Remediation for `microllm.lightpath.fr` Documentation Portal (`Issue #321`)
+- **Timestamp**: `2026-12-21T07:10:00Z`
+- **Issue / Branch**: `#321` (`feat/issue-321-seo-portal-remediation`)
+- **Request**: Implement technical SEO deliverables for `https://microllm.lightpath.fr/` (`robots.txt`, root `sitemap.xml`, `llms.txt`, `BingSiteAuth.xml`, `.htaccess` `X-Robots-Tag` on non-latest trees, deduplicated concise `<title>`, OG/Twitter/JSON-LD, and parameterized `CF_BEACON_TOKEN`).
+- **Changes**: Added `overrides/main.html`, configured `custom_dir: overrides` in `mkdocs.yml`, added `on_page_context()` SEO/JSON-LD/CF beacon parameterization in `scripts/mkdocs_hooks.py`, generated root `robots.txt`/`sitemap.xml`/`llms.txt`/`BingSiteAuth.xml` and Apache `X-Robots-Tag`/`Cache-Control` rules in `scripts/build_versioned_docs.py` (including `microllm_thumbnail_v100.jpg` in `FALLBACK_OVERLAY_FILES`), updated `.github/workflows/docs-ci.yml` and `docs-publish.yml`, added regression tests in `tests/test_mkdocs_publishing.py`, and logged `RCA-105` in `docs/RCA_REGISTER.md`.
+- **Result**: Documentation, hygiene, governance, and publishing test suites passed, `mkdocs build --strict` exited `0`, and live HTTPS/HTML verified on `https://microllm.lightpath.fr/`.
+
 ### ACT-142 — Integrate Remaining Dependabot Dependency Bumps from Auto-Closed PRs `#303`, `#304`, `#306`, `#308`, `#309` (`Issue #319`)
 - **Timestamp**: `2026-12-20T23:09:11Z`
 - **Issue / Branch**: `#319` (`chore/issue-319-integrate-remaining-dependabot-bumps`)

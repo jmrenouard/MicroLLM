@@ -6,6 +6,7 @@ on:
     paths:
       - "docs/**"
       - "mkdocs.yml"
+      - "overrides/**"
       - "README.md"
       - "BENCHMARKS.md"
       - "CHANGELOG.md"
@@ -25,6 +26,7 @@ on:
     paths:
       - "docs/**"
       - "mkdocs.yml"
+      - "overrides/**"
       - "README.md"
       - "BENCHMARKS.md"
       - "CHANGELOG.md"
