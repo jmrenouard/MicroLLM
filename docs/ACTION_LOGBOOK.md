@@ -17,6 +17,13 @@
 
 ## 2. Completed Actions (`COMPLETED`)
 
+### ACT-144 — Set Default Cloudflare Web Analytics Beacon Token in MkDocs Hooks (`Issue #323`)
+- **Timestamp**: `2026-12-21T19:33:00Z`
+- **Issue / Branch**: `#323` (`chore/issue-323-cf-beacon-default`)
+- **Request**: Configure the Cloudflare Web Analytics public HTML beacon token `079a780e1f39472eaaf6afdcc230a296` as the built-in default in `scripts/mkdocs_hooks.py` (replacing `""`, while preserving `CF_BEACON_TOKEN` env override and invalid/empty disabling) and follow the complete 9-step GitHub workflow plus deploy verification.
+- **Changes**: Set `DEFAULT_CF_BEACON_TOKEN = "079a780e1f39472eaaf6afdcc230a296"` in `scripts/mkdocs_hooks.py`; updated `test_build_versioned_docs_end_to_end_worktree_and_v041` and `test_mkdocs_hooks_seo_and_cf_beacon_parameterization` in `tests/test_mkdocs_publishing.py` to verify the unset default token, valid 32-hex `CF_BEACON_TOKEN` override, explicit `CF_BEACON_TOKEN=""` disabling, and invalid-token rejection; logged `RCA-106` in `docs/RCA_REGISTER.md`.
+- **Result**: Full 7-suite docs/governance `pytest` suite (`63 passed, 0 failed`) and `mkdocs build --strict` (`exit 0`) verified locally; PR review, `docs-publish.yml` deployment, and live `https://microllm.lightpath.fr/` verification tracked under Issue `#323`.
+
 ### ACT-143 — Technical SEO Remediation for `microllm.lightpath.fr` Documentation Portal (`Issue #321`)
 - **Timestamp**: `2026-12-21T07:10:00Z`
 - **Issue / Branch**: `#321` (`feat/issue-321-seo-portal-remediation`)

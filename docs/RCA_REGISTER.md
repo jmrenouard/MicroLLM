@@ -1979,6 +1979,19 @@ $$
 
 ---
 
+### RCA-106 — Empty Built-In `DEFAULT_CF_BEACON_TOKEN` Omitting Cloudflare Web Analytics on Deployed Portal (`Issue #323`)
+- **Date / Linked Action**: `2026-12-21` (`ACT-144` / Issue `#323`)
+- **Observed Symptom**:
+  - Pages published by `.github/workflows/docs-publish.yml` to `https://microllm.lightpath.fr/` omitted the Cloudflare Web Analytics `<script defer src="https://static.cloudflareinsights.com/beacon.min.js" ...>` tag whenever `CF_BEACON_TOKEN` was not explicitly supplied in the build environment.
+- **Root Cause Analysis**:
+  - `scripts/mkdocs_hooks.py` initialized `DEFAULT_CF_BEACON_TOKEN = ""` during `Issue #321` before the site's public Cloudflare Web Analytics beacon token was configured, and `docs-publish.yml` did not export `CF_BEACON_TOKEN`.
+- **Applied Change / Fix**:
+  - Set `DEFAULT_CF_BEACON_TOKEN = "079a780e1f39472eaaf6afdcc230a296"` in [`scripts/mkdocs_hooks.py`](../scripts/mkdocs_hooks.py) while preserving `_resolve_cf_beacon_token()` env override (`CF_BEACON_TOKEN`), empty-string disabling (`CF_BEACON_TOKEN=""`), and 32-hex regex validation; updated `tests/test_mkdocs_publishing.py` (`test_build_versioned_docs_end_to_end_worktree_and_v041` and `test_mkdocs_hooks_seo_and_cf_beacon_parameterization`).
+- **Result & Non-Regression Test**:
+  - Full 7-suite docs/governance `pytest` suite (`63 passed, 0 failed`) and end-to-end versioned docs build checks confirm the default beacon script renders on built HTML when `CF_BEACON_TOKEN` is unset and disables cleanly on empty or invalid tokens.
+
+---
+
 ## 2. Technical Dead-Ends & Abandoned Leads (`IMP`)
 
 ### IMP-001 — Rewarding the Group-Mean Prediction $\mathbb{E}_r[u(r)]$ in RLCD Training
