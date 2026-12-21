@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("mkdocs.hooks.microllm")
 
 DEFAULT_REPO_URL = "https://github.com/jmrenouard/MicroLLM"
-DEFAULT_CF_BEACON_TOKEN = ""
+DEFAULT_CF_BEACON_TOKEN = "079a780e1f39472eaaf6afdcc230a296"
 HOMEPAGE_SEO_TITLE = "MicroLLM — CPU Decision & Guard Engine Docs"
 OG_IMAGE_REL = "assets/microllm_thumbnail_v100.jpg"
 _CF_TOKEN_RE = re.compile(r"^[0-9a-fA-F]{32}$")

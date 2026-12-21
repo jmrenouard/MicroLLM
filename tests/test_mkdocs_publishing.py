@@ -614,12 +614,17 @@ def test_build_versioned_docs_render_htaccess_and_redirect_html() -> None:
     assert "/v0.4.1/" in redirect_html
 
 
-def test_build_versioned_docs_end_to_end_worktree_and_v041(tmp_path: Path) -> None:
+def test_build_versioned_docs_end_to_end_worktree_and_v041(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """End-to-end build of WORKTREE + v0.4.1 asserting manifest, redirects, assets, and zero outreach."""
     if importlib.util.find_spec("mkdocs") is None:
         pytest.skip("mkdocs optional extra not installed in current test environment")
     if not (REPO_ROOT / ".git").exists() or shutil.which("git") is None:
         pytest.skip("Git repository metadata required for multi-version tag build test")
+
+    monkeypatch.delenv("CF_BEACON_TOKEN", raising=False)
 
     tag_probe = subprocess.run(
         ["git", "-C", str(REPO_ROOT), "tag", "-l", "v0.4.1"],
@@ -711,7 +716,11 @@ def test_build_versioned_docs_end_to_end_worktree_and_v041(tmp_path: Path) -> No
     assert 'property="og:title"' in v041_html
     assert 'name="twitter:card"' in v041_html
     assert '"@type": "SoftwareApplication"' in v041_html
-    assert "cloudflareinsights.com" not in v041_html
+    assert "https://static.cloudflareinsights.com/beacon.min.js" in v041_html
+    assert '{"token": "079a780e1f39472eaaf6afdcc230a296"}' in v041_html
+    main_html = (out_dir / "main" / "index.html").read_text(encoding="utf-8")
+    assert "https://static.cloudflareinsights.com/beacon.min.js" in main_html
+    assert '{"token": "079a780e1f39472eaaf6afdcc230a296"}' in main_html
 
     outreach_hits = [
         p.relative_to(out_dir).as_posix()
@@ -754,7 +763,7 @@ def test_mkdocs_hooks_seo_and_cf_beacon_parameterization(monkeypatch: pytest.Mon
     )
     assert len(home_ctx["seo"]["html_title"]) <= 60
     assert "MicroLLM Documentation - MicroLLM Documentation" not in home_ctx["seo"]["html_title"]
-    assert home_ctx["seo"]["cf_beacon_token"] == ""
+    assert home_ctx["seo"]["cf_beacon_token"] == "079a780e1f39472eaaf6afdcc230a296"
     assert '"@type": "SoftwareApplication"' in home_ctx["seo"]["json_ld"]
 
     monkeypatch.setenv("CF_BEACON_TOKEN", "0123456789abcdef0123456789abcdef")
@@ -763,6 +772,12 @@ def test_mkdocs_hooks_seo_and_cf_beacon_parameterization(monkeypatch: pytest.Mon
     )
     assert sub_ctx["seo"]["cf_beacon_token"] == "0123456789abcdef0123456789abcdef"
     assert '"@type": "TechArticle"' in sub_ctx["seo"]["json_ld"]
+
+    monkeypatch.setenv("CF_BEACON_TOKEN", "")
+    disabled_ctx = hooks.on_page_context(
+        {}, _Page(True, "Home", "https://microllm.lightpath.fr/v0.5.0/"), cfg, None
+    )
+    assert disabled_ctx["seo"]["cf_beacon_token"] == ""
 
     monkeypatch.setenv("CF_BEACON_TOKEN", "invalid-token")
     bad_ctx = hooks.on_page_context(
